@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""Report the version and configuration loaded by this service invocation."""
+import json
+import os
+import signal
+from pathlib import Path
+
+runtime = Path(os.environ["RUNTIME_DIRECTORY"])
+status = {"version": Path(os.environ["PTO_SERVICE_VERSION_FILE"]).read_text().strip(),
+          "config": json.loads(Path(os.environ["PTO_SERVICE_CONFIG"]).read_text()),
+          "invocation": os.environ["INVOCATION_ID"]}
+pending = runtime / "startup.tmp"
+pending.write_text(json.dumps(status))
+pending.replace(runtime / "startup.json")
+signal.pause()

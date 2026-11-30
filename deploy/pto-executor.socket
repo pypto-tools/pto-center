@@ -1,0 +1,12 @@
+[Unit]
+Description=PTO local system operation socket
+
+[Socket]
+ListenStream=/run/pto-executor.sock
+SocketUser=root
+SocketGroup=pto-agent
+SocketMode=0660
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

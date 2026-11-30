@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
  CREATE TABLE IF NOT EXISTS web_sessions(digest TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS executor_grants(scope TEXT NOT NULL,group_name TEXT NOT NULL,PRIMARY KEY(scope,group_name));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, invitation TEXT NOT NULL, credential TEXT NOT NULL DEFAULT '',seen INTEGER NOT NULL DEFAULT 0,group_name TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS node_extra_groups(node TEXT NOT NULL,position INTEGER NOT NULL,label TEXT NOT NULL,PRIMARY KEY(node,position),UNIQUE(node,label));
  CREATE TABLE IF NOT EXISTS host_status(node TEXT PRIMARY KEY,received INTEGER NOT NULL,raw BLOB NOT NULL);
@@ -169,13 +171,18 @@ func (s *Store) Auth(node, key string) bool {
 	}
 	return s.db.QueryRow("SELECT credential FROM nodes WHERE name=?", node).Scan(&hash) == nil && equal(hash, p.Hash([]byte(key)))
 }
-func (s *Store) saveHostStatus(node, key string, status p.HostStatus) error {
+func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, executor string) error {
 	raw, err := json.Marshal(status)
 	if err != nil {
 		return err
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	// Checking the credential in the write also covers a concurrent revocation.
-	result, err := s.db.Exec(`INSERT INTO host_status(node,received,raw)
+	result, err := tx.Exec(`INSERT INTO host_status(node,received,raw)
 		SELECT name,?,? FROM nodes WHERE name=? AND credential=?
 		ON CONFLICT(node) DO UPDATE SET received=excluded.received,raw=excluded.raw`,
 		time.Now().Unix(), raw, node, p.Hash([]byte(key)))
@@ -183,10 +190,25 @@ func (s *Store) saveHostStatus(node, key string, status p.HostStatus) error {
 		return err
 	}
 	count, err := result.RowsAffected()
-	if err == nil && count == 0 {
+	if err != nil {
+		return err
+	}
+	if count == 0 {
 		return sql.ErrNoRows
 	}
-	return err
+	if (executor == "0" || executor == "1") && version != "" {
+		// A delayed sample from a replaced worker cannot change the capability
+		// advertised by the new worker's handshake.
+		available := executor == "1"
+		_, err = tx.Exec(`UPDATE inventory SET raw=CAST(json_set(CAST(raw AS TEXT),'$.executor',json(?)) AS BLOB)
+			WHERE node=? AND tool=? AND json_extract(CAST(raw AS TEXT),'$.runningVersion')=?
+			AND COALESCE(json_extract(CAST(raw AS TEXT),'$.executor'),0)<>?`,
+			strconv.FormatBool(available), node, p.AgentTool, version, available)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) Register(raw []byte) (p.Tool, error) {
 	return s.register(raw, nil, nil)
@@ -486,7 +508,9 @@ type Plan struct {
 }
 
 func newTask(node string, tool p.Tool, action string) p.Task {
-	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.Version, Action: action, SchemaVersion: tool.Manifest.ConfigSchemaVersion, RepositorySigned: tool.Publisher != nil}
+	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.Version,
+		Action: action, SchemaVersion: tool.Manifest.ConfigSchemaVersion, RepositorySigned: tool.Publisher != nil,
+		RequiresExecutor: tool.Manifest.SystemActions[action] != ""}
 }
 func registeredTool(tx *sql.Tx, digest string) (p.Tool, error) {
 	var raw []byte
@@ -557,6 +581,9 @@ func (s *Store) preview(actor string, readOnly bool, in Selection, rollout *Roll
 			return plan, fmt.Errorf("%s is not enrolled", node)
 		}
 		t := newTask(node, tool, in.Action)
+		if err = s.checkExecutorGrant(tx, tool, t); err != nil {
+			return plan, err
+		}
 		if err = checkAgentTarget(tx, t); err != nil {
 			return plan, err
 		}
@@ -613,7 +640,18 @@ func (s *Store) Publish(actor, id string) (Plan, error) {
 			return plan, err
 		}
 	}
+	var tool p.Tool
 	for _, t := range plan.Tasks {
+		if t.RequiresExecutor {
+			if tool.Digest != t.Bundle {
+				if tool, err = registeredTool(tx, t.Bundle); err != nil {
+					return plan, err
+				}
+			}
+			if err = s.checkExecutorGrant(tx, tool, t); err != nil {
+				return plan, err
+			}
+		}
 		if err = checkAgentTarget(tx, t); err != nil {
 			return plan, err
 		}
@@ -837,6 +875,19 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 			rejected = p.Result{Status: "failed", Summary: err.Error()}
 			if state == "dispatched" {
 				rejected.Status = "unknown"
+			}
+		}
+		if state == "queued" && t.RequiresExecutor {
+			tool, err := registeredTool(tx, t.Bundle)
+			if err != nil {
+				return t, err
+			}
+			if err = s.checkExecutorGrant(tx, tool, t); err != nil {
+				var denied executorDenied
+				if !errors.As(err, &denied) {
+					return t, err
+				}
+				rejected = p.Result{Status: "failed", Summary: denied.Error()}
 			}
 		}
 		if state == "queued" && t.Action == "apply-config" {

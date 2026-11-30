@@ -1,0 +1,26 @@
+[Unit]
+Description=PTO managed service %i
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+ExecStart=/opt/pto-managed/%i/current/program
+ExecReload=/bin/kill -HUP $MAINPID
+Environment=PTO_SERVICE_CONFIG=/opt/pto-managed/%i/config.json
+Environment=PTO_SERVICE_VERSION_FILE=/opt/pto-managed/%i/current/version
+StateDirectory=pto-work-%i
+RuntimeDirectory=pto-work-%i
+WorkingDirectory=/var/lib/pto-work-%i
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -41,14 +41,15 @@ type Source struct {
 	Repository string `json:"repository"`
 }
 type Manifest struct {
-	APIVersion          string   `json:"apiVersion"`
-	ID                  string   `json:"id"`
-	Source              Source   `json:"source"`
-	Adapter             string   `json:"adapter"`
-	Capabilities        []string `json:"capabilities"`
-	ConfigSchema        string   `json:"configSchema,omitempty"`
-	ConfigSchemaVersion int      `json:"configSchemaVersion,omitempty"`
-	Actions             []Action `json:"actions,omitempty"`
+	APIVersion          string            `json:"apiVersion"`
+	ID                  string            `json:"id"`
+	Source              Source            `json:"source"`
+	Adapter             string            `json:"adapter"`
+	Capabilities        []string          `json:"capabilities"`
+	ConfigSchema        string            `json:"configSchema,omitempty"`
+	ConfigSchemaVersion int               `json:"configSchemaVersion,omitempty"`
+	Actions             []Action          `json:"actions,omitempty"`
+	SystemActions       map[string]string `json:"systemActions,omitempty"`
 }
 type Action struct {
 	ID     string `json:"id"`
@@ -274,6 +275,31 @@ func (r Release) Inspect() (Tool, error) {
 			return Tool{}, errors.New("configuration needs a schema and all three configuration operations")
 		}
 	}
+	for action, op := range m.SystemActions {
+		a, ok := m.Action(action)
+		if !ok || a.Effect != "change" || m.ID == AgentTool || m.ID == CenterTool {
+			return Tool{}, fmt.Errorf("systemActions requires a declared business tool change action: %s", action)
+		}
+		switch op {
+		case "deploy":
+			if (action != "install" && action != "update" && action != "rollback") || len(r.Payload) == 0 {
+				return Tool{}, errors.New("deploy requires a signed payload and install/update/rollback")
+			}
+		case "configure":
+			if action != "apply-config" || m.ConfigSchema == "" {
+				return Tool{}, errors.New("configure requires apply-config and a configuration schema")
+			}
+		case "restart", "reload", "start", "stop", "restart-native", "reload-native":
+			if action != "activate" && !strings.HasPrefix(action, "custom.") {
+				return Tool{}, errors.New("service control requires activate or a custom change action")
+			}
+		case "native-maintenance":
+			// The implementation is a host-provisioned oneshot unit. The signed
+			// release contributes versioned input data, never the unit definition.
+		default:
+			return Tool{}, fmt.Errorf("unsupported system operation %q", op)
+		}
+	}
 	if m.ConfigSchema != "" {
 		if !SafePath(m.ConfigSchema) {
 			return Tool{}, errors.New("invalid schema path")
@@ -331,10 +357,12 @@ type Task struct {
 	SchemaVersion        int    `json:"configSchemaVersion,omitempty"`
 	Revision             int64  `json:"configRevision,omitempty"`
 	RequireTargetVersion bool   `json:"requireTargetVersion,omitempty"`
+	RequiresExecutor     bool   `json:"requiresExecutor,omitempty"`
 	RepositorySigned     bool   `json:"repositorySigned,omitempty"`
 }
 type Inventory struct {
 	Presence          string   `json:"presence"`
+	Executor          bool     `json:"executor,omitempty"`
 	Platform          string   `json:"platform,omitempty"`
 	Installed         string   `json:"installedVersion,omitempty"`
 	Running           string   `json:"runningVersion,omitempty"`

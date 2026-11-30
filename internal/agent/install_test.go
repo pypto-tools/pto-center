@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ else:
 			bundle := p.Release{Adapter: []byte(fmt.Sprintf(script, tc.running, tc.installer))}
 			var live p.InstallPhases
 			reply := a.execute(context.Background(), p.Task{ID: "task", Action: "install", Version: "v2"}, tool, bundle,
-				func(result p.Result) error { live = result.Phases; return nil })
+				func(result p.Result) error { live = result.Phases; return nil }, "")
 			phases := reply.Result.Phases
 			if live["verify"].State != "running" || phases["preflight"].State != "" || phases["install"].State != tc.installer ||
 				phases["verify"].State != tc.verification || reply.Result.Status != tc.result {
@@ -59,6 +60,29 @@ func TestInstallerCannotCertifyOwnReadbackOrReversePhases(t *testing.T) {
 	}
 }
 
+func TestRootInstallRequiresSuccessfulUnprivilegedPreflight(t *testing.T) {
+	for _, tc := range []struct{ reply, want string }{
+		{`{"status":"failed","summary":"missing dependency"}`, "failed"},
+		{`{"status":"succeeded","phases":{"install":{"state":"succeeded"}}}`, "unknown"},
+		{`{"status":"succeeded","phases":{"preflight":{"state":"running"}}}`, "unknown"},
+		{`{"status":"pending-activation"}`, "unknown"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "adapter")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.reply+"'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		r := adapter{path: path, dir: dir, timeout: time.Second, system: func(context.Context) p.Result {
+			t.Fatal("executor called before successful preflight")
+			return p.Result{}
+		}}
+		reply := r.install(context.Background(), p.Task{Action: "install"}, p.Tool{}, p.Inventory{Presence: "absent"}, nil, nil)
+		if reply.Result.Status != tc.want || reply.Result.Phases["install"].State != "not-run" || reply.Result.Phases["verify"].State != "not-run" {
+			t.Fatal(reply)
+		}
+	}
+}
+
 func TestInstallerFailureAfterSuccessfulPreflight(t *testing.T) {
 	script, err := os.ReadFile("../../examples/demo-info/adapter.py")
 	if err != nil {
@@ -73,7 +97,7 @@ func TestInstallerFailureAfterSuccessfulPreflight(t *testing.T) {
 	task := p.Task{ID: "task", Action: "install", Version: "v2"}
 	// The example payload is v1. A lost connection must not erase the local failure receipt.
 	reply := a.execute(context.Background(), task, tool, p.Release{Adapter: script, Payload: payload},
-		func(p.Result) error { return errors.New("connection lost") })
+		func(p.Result) error { return errors.New("connection lost") }, "")
 	phases := reply.Result.Phases
 	if reply.Result.Status != "failed" || phases["preflight"].State != "succeeded" ||
 		phases["install"].State != "failed" || phases["install"].Code != "payload_version_mismatch" ||

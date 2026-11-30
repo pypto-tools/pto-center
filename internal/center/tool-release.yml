@@ -16,6 +16,8 @@ jobs:
       contents: write
     env:
       TOOL_DIR: pto-center
+      # Official Center builds pin this to their own release when the template is downloaded.
+      PTO_PACK_VERSION: latest
       # Path relative to TOOL_DIR. Set this when the adapter installs a bundled program.
       PTO_PAYLOAD: ''
     steps:
@@ -23,20 +25,31 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the compatible pack CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           case "$(uname -m)" in
-            x86_64) arch=amd64; sha=8a2d9f42fdbbb812107a310dd55f75bb5ef9b3ebe718cde4bc31dab4bda0043c ;;
-            aarch64|arm64) arch=arm64; sha=62d69f703fec1ac483ec4e128ac2c77eff857023b748c749e4412c745eb791e3 ;;
+            x86_64) arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
             *) echo "Unsupported runner architecture" >&2; exit 1 ;;
           esac
           dir=$(mktemp -d)
           cd "$dir"
-          asset="pto-center-v0.1.0-linux-$arch.tar.gz"
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
-            --output "$asset" "https://github.com/pypto-tools/pto-center/releases/download/v0.1.0/$asset"
-          printf '%s  %s\n' "$sha" "$asset" | sha256sum --check -
+          version=$PTO_PACK_VERSION
+          if [[ $version == latest ]]; then
+            version=$(gh release view --repo pypto-tools/pto-center --json tagName --jq .tagName)
+          fi
+          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+          asset="pto-center-$version-linux-$arch.tar.gz"
+          base="https://github.com/pypto-tools/pto-center/releases/download/$version"
+          for file in "$asset" release.pem SHA256SUMS SHA256SUMS.sig; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --output "$file" "$base/$file"
+          done
+          echo 'b478b3f94184c63e488b806c57dc589a40b8c125e83c34b9d82df4bacd04dfc6  release.pem' | sha256sum --check -
+          openssl pkeyutl -verify -pubin -inkey release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          awk -v asset="$asset" '$2 == asset {print $1 "  " asset}' SHA256SUMS | sha256sum --check --strict -
           tar -xzf "$asset" bin/pto-center
           echo "$dir/bin" >> "$GITHUB_PATH"
       # Build your tool here if PTO_PAYLOAD refers to a generated file.

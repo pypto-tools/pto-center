@@ -358,6 +358,9 @@ func checkTopologyLinks(d *devTools) {
 	d.t.Helper()
 	d.eval(`window.sampleLink = async status => {
 		document.querySelector('[data-status="' + status + '"]').click();
+		// A viewport or media change can still schedule a ResizeObserver repaint.
+		// Compare two frames of the selected layout after that repaint has landed.
+		await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 		const canvas = document.querySelector('#connections'), ctx = canvas.getContext('2d');
 		const hex = getComputedStyle(canvas).getPropertyValue('--link-' + status).trim();
 		const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
@@ -401,6 +404,7 @@ func checkTopologyLinks(d *devTools) {
 	check("pending", false)
 	d.call("Emulation.clearDeviceMetricsOverride", map[string]any{})
 	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}})
+	d.wait(`matchMedia('(prefers-reduced-motion: reduce)').matches`)
 	check("online", false)
 	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []any{}})
 	d.eval(`document.querySelector('[data-status=all]').click(); true`)
