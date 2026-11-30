@@ -31,6 +31,9 @@ var page []byte
 //go:embed app.js
 var js []byte
 
+//go:embed notices.js
+var noticesJS []byte
+
 //go:embed login.js
 var loginJS []byte
 
@@ -140,6 +143,10 @@ func (s *Server) AdminHandler() http.Handler {
 			case "/style.css":
 				w.Header().Set("Content-Type", "text/css")
 				w.Write(css)
+				return
+			case "/notices.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(noticesJS)
 				return
 			case "/login.js":
 				w.Header().Set("Content-Type", "application/javascript")
@@ -555,8 +562,13 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$
 var commitName = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (s *Server) githubBundle(ctx context.Context, repo, commit, path string) ([]byte, error) {
-	if !repoName.MatchString(repo) || !commitName.MatchString(commit) || !p.SafePath(path) {
-		return nil, errors.New("expected a GitHub owner/repository, full commit and relative bundle path")
+	switch {
+	case !repoName.MatchString(repo):
+		return nil, errors.New("请按 owner/repository 格式填写 GitHub 仓库，例如 pypto-tools/pto-center。")
+	case !commitName.MatchString(commit):
+		return nil, errors.New("请填写完整的 40 位小写十六进制 Git 提交 ID。")
+	case !p.SafePath(path):
+		return nil, errors.New("请填写发布包在仓库内的相对路径，例如 releases/tool.json。")
 	}
 	return s.github(ctx, "https://api.github.com/repos/"+repo+"/contents/"+path+"?ref="+commit, "application/vnd.github.raw+json", p.MaxAgentBundle)
 }

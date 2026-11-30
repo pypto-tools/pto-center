@@ -33,13 +33,14 @@ const publisherPage = (() => {
       const cells = [source, result, version, k.checked ? new Date(k.checked * 1000).toLocaleString('zh-CN') : '—'];
       if (admin) {
         const actions = make('div');
-        const check = button(checking.has(k.tool) ? '验证中…' : '验证 GitHub 发布', async () => {
+        const check = button(checking.has(k.tool) ? '验证中…' : '验证 GitHub 发布', async report => {
           checking.add(k.tool);
           check.disabled = true;
           check.textContent = '验证中…';
           try {
             const checked = await api('check-tool-release', {tool: k.tool});
-            notice(checked.state === 'verified' ? k.tool + ' ' + checked.version + ' 已验签并登记' : checked.message);
+            if (checked.state === 'verified') report(k.tool + ' ' + checked.version + ' 已验签并登记');
+            else report(checked.message, checked.state === 'failed' ? 'error' : 'info');
           } finally {
             checking.delete(k.tool);
             check.disabled = false;
@@ -120,8 +121,8 @@ const publisherPage = (() => {
         secret.type = secret.type === 'password' ? 'text' : 'password';
         show.textContent = secret.type === 'password' ? '显示' : '隐藏';
       });
-      const copy = button('复制私钥', async () => {
-        try { await navigator.clipboard.writeText(secret.value); copy.textContent = '已复制'; }
+      const copy = button('复制私钥', async report => {
+        try { await navigator.clipboard.writeText(secret.value); report('私钥已复制'); }
         catch { secret.type = 'text'; show.textContent = '隐藏'; secret.select(); throw Error('请复制已选中的私钥'); }
       });
       root.append(make('p', '把私钥保存到此仓库的 release 环境，Secret 名称为 PTO_SIGNING_KEY。关闭窗口后无法再次查看。'),
@@ -137,9 +138,10 @@ const publisherPage = (() => {
       save.disabled = true;
       try {
         await api('tool-publisher', {...k, expectedFingerprint: current?.fingerprint || ''});
-        el('dialog').close();
-        notice('公钥已登记。仓库发布正式版本后，可点击「验证 GitHub 发布」。');
-        await refresh();
+        await finishDialog(save, async report => {
+          report('公钥已登记。仓库发布正式版本后，可点击「验证 GitHub 发布」。');
+          await refresh();
+        });
       } finally { save.disabled = Boolean(saved && !saved.checked); }
     });
     if (saved) {

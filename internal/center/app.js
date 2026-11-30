@@ -11,19 +11,24 @@ function button(title, fn) {
   b.onclick = () => tryRun(fn);
   return b;
 }
-function notice(message) {
-  el('notice').textContent = message;
+let pageGeneration = 0, dialogGeneration = 0;
+// Bind feedback to the page and dialog where the operation started.
+function notifier() {
+  const page = pageGeneration, dialog = dialogGeneration, inDialog = el('dialog').open;
+  return (message, kind = 'success') => {
+    if (page !== pageGeneration || dialog !== dialogGeneration || inDialog !== el('dialog').open) return false;
+    return notices.show(el(inDialog ? 'dialog-notice' : 'notice'), message, kind);
+  };
 }
 async function tryRun(fn) {
+  let report = notifier();
   try {
-    await fn();
+    const pending = fn(report);
+    // Some actions open a dialog synchronously, before their first await.
+    report = notifier();
+    await pending;
   } catch (e) {
-    notice(e.message);
-    if (el('dialog').open) {
-      const p = make('p', e.message);
-      p.setAttribute('role', 'alert');
-      el('dialog-body').append(p);
-    }
+    report(e.message, 'error');
   }
 }
 async function api(path, body) {
@@ -97,11 +102,18 @@ function observation(name, id) {
   return inventoryByNode.get(name)?.get(id);
 }
 function modal(title) {
+  ++dialogGeneration;
+  notices.clear();
   ++previewGeneration;
   el('dialog-title').textContent = title;
   el('dialog-body').replaceChildren();
   if (!el('dialog').open) el('dialog').showModal();
   return el('dialog-body');
+}
+function finishDialog(control, onClose = refresh) {
+  if (!control.isConnected || !el('dialog').open) return;
+  el('dialog').close();
+  return tryRun(onClose);
 }
 function display(v) {
   return v === undefined    ? '未设置' :
@@ -227,6 +239,9 @@ function groupFilter(id, change) {
 }
 
 function showTab() {
+  ++pageGeneration;
+  notices.clear();
+  if (el('dialog').open) el('dialog').close();
   let tab = location.hash.slice(1);
   const tabs = ['fleet', 'hosts', 'tools', 'workflows', 'history'];
   if (!tabs.includes(tab)) tab = 'fleet';
@@ -391,18 +406,22 @@ function renderCenterUpdate() {
   select.replaceChildren(...available.map(tool => new Option(tool.version, tool.digest)));
   if (available.some(tool => tool.digest === previous)) select.value = previous;
   const last = info.last;
-  el('center-result').textContent = last ? last.expected + ' → ' + last.version + ' · ' + last.summary :
+  el('center-result').textContent = last ? '最近一次切换 · ' + last.expected + ' → ' + last.version + ' · ' + last.summary :
       !info.managed ? '中心机执行器未启用' : !available.length ? '等待注册本机架构的中心签名包' : '';
   const updateButtons = () => {
     const target = available.find(tool => tool.digest === select.value);
-    const disabled = !target || target.version === info.running || !info.managed || centerSending ||
+    const disabled = !info.managed || centerSending ||
         ['queued', 'running'].includes(last?.state);
-    el('center-upgrade').disabled = el('center-rollback').disabled = disabled;
+    const upgrade = el('center-upgrade');
+    upgrade.value = target?.action === 'switch' ? 'switch' : 'update';
+    upgrade.textContent = upgrade.value === 'switch' ? '切换到所选版本' : '更新中心';
+    upgrade.disabled = disabled || target?.action !== upgrade.value;
+    el('center-rollback').disabled = disabled || target?.action !== 'rollback';
   };
   select.onchange = updateButtons;
   updateButtons();
 }
-async function switchCenter(action) {
+async function switchCenter(action, report) {
   const bundle = el('center-target').value, expected = state.centerUpdate.running;
   if (!centerRequest || centerRequest.action !== action || centerRequest.bundle !== bundle || centerRequest.expected !== expected) {
     const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -419,7 +438,7 @@ async function switchCenter(action) {
     try {
       await refresh();
     } catch (e) {
-      notice('中心切换请求已受理，刷新状态失败：' + e.message);
+      report('中心切换请求已受理，刷新状态失败：' + e.message, 'error');
     }
   } finally {
     centerSending = false;
@@ -749,11 +768,10 @@ function register() {
         if (!file.files[0]) throw Error('请选择发布包');
         const b = JSON.parse(await file.files[0].text());
         await api('register', b);
-        el('dialog').close();
-        await refresh();
+        await finishDialog(file);
       }));
   const inputs =
-      ['GitHub owner/repository', '完整提交 ID', '发布包相对路径'].map(t => {
+      ['GitHub 仓库（owner/repository）', '完整提交 ID', '发布包相对路径'].map(t => {
         const l = make('label', t), i = make('input');
         l.append(i);
         root.append(l);
@@ -765,8 +783,7 @@ function register() {
       commit: inputs[1].value,
       path: inputs[2].value
     });
-    el('dialog').close();
-    await refresh();
+    await finishDialog(inputs[0]);
   }));
 }
 function groupEditor(root, current) {
@@ -803,11 +820,11 @@ function groupEditor(root, current) {
 function editGroups(node) {
   const root = modal('编辑分组 · ' + node.name);
   const groups = groupEditor(root, node.groups);
-  root.append(button('保存分组', async () => {
+  const save = button('保存分组', async () => {
     await api('node-groups', {name: node.name, expectedGroups: node.groups, groups: groups()});
-    el('dialog').close();
-    await refresh();
-  }));
+    await finishDialog(save);
+  });
+  root.append(save);
 }
 function invite() {
   const root = modal('注册节点'), name = make('input'), label = make('label', '节点名称');
@@ -864,18 +881,18 @@ el('fleet-filter').oninput = fleetTable;
 el('host-invite').onclick = invite;
 el('invite').onclick = invite;
 el('register').onclick = register;
-el('platform-sync').onclick = () => tryRun(async () => {
+el('platform-sync').onclick = () => tryRun(async report => {
   el('platform-sync').disabled = true;
   try {
     const tools = await api('platform-sync', {});
-    notice('已登记 ' + tools.map(t => t.manifest.id + ' ' + t.version).join('、'));
+    report('已登记 ' + tools.map(t => t.manifest.id + ' ' + t.version).join('、'));
     await refresh();
   } finally {
     el('platform-sync').disabled = false;
   }
 });
-el('center-upgrade').onclick = () => tryRun(() => switchCenter('update'));
-el('center-rollback').onclick = () => tryRun(() => switchCenter('rollback'));
+el('center-upgrade').onclick = () => tryRun(report => switchCenter(el('center-upgrade').value, report));
+el('center-rollback').onclick = () => tryRun(report => switchCenter('rollback', report));
 el('refresh').onclick = () => tryRun(() => refresh());
 el('logout').onclick = () => tryRun(webSession.logout);
 el('download-workflow').onclick = () => tryRun(async () => {
@@ -888,6 +905,10 @@ el('download-workflow').onclick = () => tryRun(async () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 el('close').onclick = () => el('dialog').close();
+el('dialog').addEventListener('close', () => {
+  if (!el('dialog').open) notices.clear(el('dialog-notice'));
+});
+el('dialog').addEventListener('input', () => notices.clear(el('dialog-notice')));
 el('new-publisher').onclick = () => publisherPage.open();
 el('preview').onclick = () => tryRun(preview);
 el('tool').onchange = chooseTool;
@@ -922,7 +943,21 @@ el('sync').onclick = () => tryRun(async () => {
 });
 addEventListener('hashchange', () => { ++previewGeneration; showTab(); });
 showTab();
-tryRun(refresh);
+let pollError = '', polling = false;
+async function pollRefresh() {
+  if (polling) return;
+  const report = notifier();
+  polling = true;
+  try {
+    await refresh();
+    pollError = '';
+  } catch (e) {
+    if (e.message !== pollError && report(e.message, 'error')) pollError = e.message;
+  } finally {
+    polling = false;
+  }
+}
+pollRefresh();
 setInterval(() => {
-  if (!document.hidden && !el('dialog').open) tryRun(() => refresh());
+  if (!document.hidden && !el('dialog').open) pollRefresh();
 }, 8000);

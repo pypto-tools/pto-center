@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>登录 · PTO Center</title>
     <link rel="stylesheet" href="/style.css">
+    <script defer src="/notices.js"></script>
     <script defer src="/login.js"></script>
   </head>
   <body>
@@ -17,9 +18,9 @@
           <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
           <label for="password">密码</label>
           <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <p id="login-message" role="status" aria-live="polite"></p>
           <button class="primary" type="submit">登录</button>
         </form>
+        <div id="login-message" class="notice" role="status" aria-live="polite"></div>
         <noscript>请启用 JavaScript 以登录控制台。</noscript>
       </div>
     </main>
@@ -46,7 +47,7 @@
       </nav>
     </aside>
     <main id="main" tabindex="-1">
-      <div id="notice" role="status" aria-live="polite"></div>
+      <div id="notice" class="notice" role="status" aria-live="polite"></div>
       <section id="fleet" aria-labelledby="fleet-title">
         <h1 id="fleet-title" class="sr-only">Control Center</h1>
         <div id="map" tabindex="0" role="region" aria-label="中心与 Agent 的管理连接。方向键平移，加号和减号缩放，Home 显示全图。">
@@ -201,6 +202,7 @@
     </main>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" aria-label="关闭">关闭</button></div>
+      <div id="dialog-notice" class="notice" role="alert"></div>
       <div id="dialog-body"></div>
     </dialog>
     </template>

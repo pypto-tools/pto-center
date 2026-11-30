@@ -31,6 +31,7 @@ const webSession = (() => {
     return response;
   }
   function openConsole() {
+    notices.clear(message);
     setPath('/');
     document.title = 'PTO Center · 服务器工具管理';
     const content = document.getElementById('console-content');
@@ -40,15 +41,16 @@ const webSession = (() => {
       const script = document.createElement('script');
       script.async = false;
       script.src = src;
-      script.onerror = () => { document.getElementById('notice').textContent = '控制台加载失败，请刷新页面。'; };
+      script.onerror = () => notices.show(document.getElementById('notice'), '控制台加载失败，请刷新页面。', 'error');
       document.head.append(script);
     }
   }
+  form.addEventListener('input', () => notices.clear(message));
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (form.inert) return;
     form.inert = true;
-    message.textContent = '正在登录…';
+    notices.show(message, '正在登录…');
     try {
       const response = await fetch('/api/login', {
         method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error',
@@ -64,7 +66,7 @@ const webSession = (() => {
       form.reset();
       openConsole();
     } catch (error) {
-      message.textContent = error instanceof TypeError ? '无法连接 PTO Center，请检查 NetBird 连接后重试。' : error.message;
+      notices.show(message, error instanceof TypeError ? '无法连接 PTO Center，请检查 NetBird 连接后重试。' : error.message, 'error');
     } finally {
       form.inert = false;
       if (form.isConnected) form.elements.password.focus();
@@ -76,13 +78,13 @@ const webSession = (() => {
       return;
     }
     form.inert = true;
-    message.textContent = '正在核对登录状态…';
+    notices.show(message, '正在核对登录状态…');
     try {
       const response = await request('/api/version');
       if (response.ok) openConsole();
-      else message.textContent = response.status === 401 ? '登录已过期，请重新登录。' : '暂时无法核对登录状态，请刷新重试。';
+      else notices.show(message, response.status === 401 ? '登录已过期，请重新登录。' : '暂时无法核对登录状态，请刷新重试。', 'error');
     } catch {
-      message.textContent = '无法连接 PTO Center，请检查 NetBird 连接后重试。';
+      notices.show(message, '无法连接 PTO Center，请检查 NetBird 连接后重试。', 'error');
     } finally {
       form.inert = false;
     }

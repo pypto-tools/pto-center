@@ -217,6 +217,75 @@ func TestBrowserWebLogin(t *testing.T) {
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
 }
 
+func TestBrowserTransientNotifications(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test notification lifetimes")
+	}
+	l := newLab(t)
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.wait(`typeof webSession !== 'undefined'`)
+	// Keep real browser timer replacement/cancellation, but run the two notice
+	// lifetimes faster and drive the background poll on demand.
+	d.eval(`const nativeTimeout = window.setTimeout.bind(window), nativeInterval = window.setInterval.bind(window);
+		window.setTimeout = (fn, ms, ...args) => {
+		  if (ms === 5000 || ms === 12000) {
+		    window.lastTimer = {ms, fn};
+		    return nativeTimeout(fn, ms / 6, ...args);
+		  }
+		  return nativeTimeout(fn, ms, ...args);
+		};
+		window.setInterval = (fn, ms, ...args) => {
+		  if (ms === 8000) { window.poll = fn; return 0; }
+		  return nativeInterval(fn, ms, ...args);
+		};
+		window.q = selector => document.querySelector(selector); true`)
+	d.submitLogin("admin", "incorrect")
+	d.wait(`q('#login-message').textContent.includes('账号或密码错误') && lastTimer.ms === 12000`)
+	d.wait(`q('#login-message:empty') !== null`)
+	d.submitLogin("admin", "test-admin")
+	d.wait(`q('#role')?.textContent === '管理员' && typeof poll === 'function'`)
+
+	d.eval(`const realFetch = window.fetch.bind(window);
+		let delaySync = false, failState = false, failures = 0;
+		window.fetch = async (path, init) => {
+		  if (path === '/api/state' && failState) { failures++; throw Error('刷新失败'); }
+		  if (path !== '/api/platform-sync') return realFetch(path, init);
+		  if (delaySync) await new Promise(resolve => {window.finishSync = resolve;});
+		  return Response.json(['pto-center', 'pto-agent'].map(id => ({manifest: {id}, version: 'v0.2.2'})));
+		};
+		q('#platform-sync').click(); true`)
+	d.wait(`q('#notice').textContent.includes('已登记 pto-center v0.2.2、pto-agent v0.2.2') && lastTimer.ms === 5000`)
+	d.wait(`q('#notice:empty') !== null`)
+	d.eval(`q('#register').click();
+		const submitImport = [...document.querySelectorAll('#dialog-body button')].find(b => b.textContent === '从 GitHub 导入');
+		const importInputs = [...document.querySelectorAll('#dialog-body input:not([type=file])')];
+		submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('owner/repository') && lastTimer.ms === 12000 && !!q('#notice:empty')`)
+	d.eval(`const oldTimer = lastTimer.fn; importInputs[0].value = 'org/tool';
+		importInputs[0].dispatchEvent(new Event('input', {bubbles:true})); submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('40 位') && !q('#dialog-body [role=alert]')`)
+	d.eval(`oldTimer(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('40 位')`)
+	d.wait(`q('#dialog').open && !!q('#dialog-notice:empty')`)
+	d.eval(`importInputs[1].value = 'a'.repeat(40); submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('相对路径')`)
+	d.eval(`q('#dialog-notice [aria-label="关闭提示"]').click(); true`)
+	d.wait(`q('#dialog').open && !!q('#dialog-notice:empty') && !!q('#notice:empty')`)
+
+	d.eval(`q('#close').click(); delaySync = true; q('#platform-sync').click(); location.hash = 'hosts'; true`)
+	d.wait(`!q('#hosts').hidden && typeof finishSync === 'function'`)
+	d.eval(`finishSync(); true`)
+	d.wait(`!q('#platform-sync').disabled && !!q('#notice:empty')`)
+	d.eval(`failState = true; poll(); true`)
+	d.wait(`q('#notice').textContent.includes('刷新失败')`)
+	d.eval(`q('#notice button').click(); window.firstPollTimer = lastTimer; poll(); true`)
+	d.wait(`failures === 2 && lastTimer === firstPollTimer && !!q('#notice:empty')`)
+}
+
 func TestBrowserManagedServiceInventory(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
 	if chrome == "" {
@@ -474,8 +543,9 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.eval("document.querySelector('#preview').click();true")
 	d.wait(`document.querySelector('dialog').open && document.querySelector('#dialog-body').innerText.includes('node-a') && !document.querySelector('#dialog-body').innerText.includes('node-b')`)
 	// Exercise the navigation controls with deterministic multi-page HTTP responses.
-	d.eval(`document.querySelector('#close').click(); location.hash='history';
-	Object.defineProperty(document,'hidden',{configurable:true,value:true});
+	d.eval(`document.querySelector('#close').click(); location.hash='history'; true`)
+	d.wait(`!document.querySelector('#history').hidden`)
+	d.eval(`Object.defineProperty(document,'hidden',{configurable:true,value:true});
 	const historyRow=state.tasks[0];
 	const testPage=(seq)=>({tasks:[{...historyRow,seq,node:'history-'+seq}],moreTasks:true});
 	Object.assign(state,testPage(301)); renderHistory();
