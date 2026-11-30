@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - name: Build and run both native binaries with SQLite
+      - name: Build and check the native Center, Agent and node executor
         env:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: bash scripts/build-release.sh "$VERSION" dist

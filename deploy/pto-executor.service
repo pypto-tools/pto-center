@@ -1,0 +1,15 @@
+[Unit]
+Description=PTO node root executor
+Requires=pto-executor.socket
+After=pto-executor.socket network-online.target
+
+[Service]
+User=root
+Group=root
+EnvironmentFile=/home/pypto-tools/pto-agent/config/agent.env
+ExecStart=/home/pypto-tools/pto-agent/app/pto-executor
+StateDirectory=pto-executor
+StateDirectoryMode=0700
+KillMode=mixed
+TimeoutStopSec=126min
+UMask=0022

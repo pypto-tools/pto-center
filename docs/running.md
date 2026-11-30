@@ -69,7 +69,7 @@ GitHub 同步跟踪管理员登记的工具仓库或文件。注册后，支持 
 
 ### 平台首装和网页升级
 
-官方发行版同时提供 Linux amd64 和 arm64 首装归档，以及可直接在网页登记的 `pto-center-<版本>.json` 和 `pto-agent-<版本>.json`。每个 JSON 都含两个架构。新部署从对应架构的归档取出所需的可执行文件与 systemd 单元，按下文配置 NetBird、TLS 和账号。两个组件可以同时准备。先启动 Center，再让 Agent 接入。[平台发行版](https://github.com/pypto-tools/pto-center/releases) · [NetBird 部署](#netbird-部署)
+v0.3.0 的 Linux amd64 和 arm64 首装归档包含 `pto-center`、`pto-agent`、`pto-executor` 和配套 systemd 单元。发行版还提供可直接在网页登记的 `pto-center-<版本>.json` 和 `pto-agent-<版本>.json`。每个 JSON 都含两个架构。新部署从对应架构的归档取出所需的可执行文件与 systemd 单元，按下文配置 NetBird、TLS 和账号。两个组件可以同时准备。先启动 Center，再让 Agent 接入。[平台发行版](https://github.com/pypto-tools/pto-center/releases) · [NetBird 部署](#netbird-部署)
 
 首次安装时下载同一版的两个压缩包、两个 JSON、`release.pub`、`release.pem`、`SHA256SUMS` 和 `SHA256SUMS.sig` 到独立目录。先用可信渠道取得的指纹核对 OpenSSL 公钥，再验签和校验文件。首个正式发布者的 PEM 文件 SHA-256 如下。[部署用 Ed25519 公钥](../deploy/release.pub)
 
@@ -77,7 +77,7 @@ GitHub 同步跟踪管理员登记的工具仓库或文件。注册后，支持 
 echo 'b478b3f94184c63e488b806c57dc589a40b8c125e83c34b9d82df4bacd04dfc6  release.pem' | sha256sum -c -
 openssl pkeyutl -verify -pubin -inkey release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
 sha256sum -c SHA256SUMS
-tar -xzf pto-center-v0.1.0-linux-amd64.tar.gz   # arm64 机器选 linux-arm64
+tar -xzf pto-center-v0.3.0-linux-amd64.tar.gz   # arm64 机器选 linux-arm64
 ```
 
 1. 新部署使用核验过的 `release.pub` 初始化 Center，并将同一文件放入 Agent 的信任配置。该公钥用于平台升级，并兼容尚未单独登记公钥的业务工具。业务仓库可登记各自的发布公钥。沿用其他公钥的已有部署可用自己的发布密钥重新封装平台产物。
@@ -90,7 +90,7 @@ tar -xzf pto-center-v0.1.0-linux-amd64.tar.gz   # arm64 机器选 linux-arm64
 
 ### 发布新的平台版本
 
-将已通过 CI 的提交打上新标签（如 `v0.1.0`）并推送。仓库的 `Build platform release` 工作流分别在原生 amd64、arm64 Linux 上构建可执行文件，核对两个程序的 `--version` 并用实际 Center 初始化 SQLite。构建机只需源码读取权限。本地原生构建的入口为 `bash scripts/build-release.sh <版本> <输出目录>`。
+将已通过 CI 的提交打上新标签（如 `v0.1.0`）并推送。仓库的 `Build platform release` 工作流分别在原生 amd64、arm64 Linux 上构建可执行文件，核对三个程序的 `--version` 并用实际 Center 初始化 SQLite。构建机只需源码读取权限。本地原生构建的入口为 `bash scripts/build-release.sh <版本> <输出目录>`。
 
 在持有发布密钥的机器上检出标签对应的同一提交，用 GitHub CLI 下载该标签的成功构建。将命令中的工作流运行 ID 和发布者目录换为实际值。发布者目录内需有相配的 `signing.key` 与 `release.pub`。
 
@@ -139,7 +139,7 @@ bin/pto-center pack-agent --version "$version" \
 
 ### 启动中心
 
-从仓库根目录运行 `make build` 可生成本机架构的 `bin/pto-center` 和 `bin/pto-agent`。首次部署时，发布者在自己的私有目录用 `bin/pto-center keygen --dir <密钥目录>` 生成密钥对，将 `release.pub` 分给中心和各 Agent，自己保管 `signing.key`。
+从仓库根目录运行 `make build` 可生成本机架构的 `bin/pto-center`、`bin/pto-agent` 和 `bin/pto-executor`。首次部署时，发布者在自己的私有目录用 `bin/pto-center keygen --dir <密钥目录>` 生成密钥对，将 `release.pub` 分给中心和各 Agent，自己保管 `signing.key`。
 
 准备 `pto-center` 服务账号和 `/home/pypto-tools/pto-center/{app,config,state}`，让该账号拥有模式为 `0700` 的 `state/`。将中心二进制放在 `app/pto-center`，发布公钥放在 `config/release.pub`，TLS 证书与私钥放在 `config/` 并允许服务账号读取。下面的 `config/center.env` 使用示例 IP 和端口，请替换为中心机实际 NetBird 接口和地址。证书须覆盖浏览器和 Agent 连接时使用的名称或 IP。
 
@@ -170,9 +170,53 @@ sudo systemctl enable --now pto-center.service
 
 ### 首次接入一台 Agent
 
-1. 在中心网页打开「主机清单 → 注册节点」，填写节点名，例如 `ci-test-01`，按需加入 `CI`、`User` 等组，生成一次性注册码。也可在中心机用 `pto-center invite --state <中心状态目录> --node ci-test-01 --group CI --group User` 生成。将注册码单独交给目标机。
-2. 在目标机准备 `pto-agent` 普通服务账号和 `/home/pypto-tools/pto-agent/{app,config,state}`。把匹配该机 Linux 架构的基础程序放入 `app/pto-agent`。将注册码写入 `config/invite`，发布公钥放入 `config/release.pub`，签发中心 TLS 证书的 CA 放入 `config/center-ca.pem`。服务账号需要能读取这三个文件，并拥有可写、允许执行、模式为 `0700` 的 `state/`。
-3. 在 `config/agent.env` 填入与注册码一致的节点名和中心的 **HTTPS 节点地址**。下面的配置对应上文示例。
+目标机需要加入 NetBird，能访问 Center 的 HTTPS **节点端口**，并使用 Linux amd64 或 arm64、systemd 和 Python 3。管理员为同一套 Center 准备一份 `pto-agent-install.pyz`，可以复制给多台服务器。
+
+1. 在中心网页打开「主机清单 → 注册节点」，为这台机器填写唯一的小写节点名（例如 `ci-test-01`），按需选择 `CI`、`User` 等组，保存本机的一次性注册码。也可在中心机用 `pto-center invite --state <中心状态目录> --node ci-test-01 --group CI --group User` 生成。
+2. 从管理机复制安装包，例如 `scp pto-agent-install.pyz ci-test-01:~/`。在目标机运行下面的命令，按提示粘贴该节点的注册码。脚本自动选择架构、验证中心 TLS、建立专用服务账号、注册并启动 systemd 服务。目标机只需访问 Center。
+
+```sh
+sudo python3 ~/pto-agent-install.pyz --node ci-test-01
+```
+
+3. 在「主机清单」确认该节点**在线**，检查上报的 Agent 运行版本。此后可以为它运行安装工作流。若安装后未上线，可在目标机运行 `journalctl -u pto-agent.service -n 50`。
+
+自动化部署可用 `--invite-file /run/secrets/pto-agent-invite` 读取仅限部署账号访问的注册码文件。安装包在首次注册前持久化节点凭据，遇到断线可用同一节点名和原注册码重试。用这份安装包成功接入后，原样重跑会使用既有凭据。需要单独检查架构、安装包和节点端口时，可用普通账号运行 `python3 pto-agent-install.pyz --check`。
+
+#### 为一个 Center 生成安装包
+
+在可信管理机的项目目录运行以下命令。示例使用已下载的官方 Release 目录 `dist/v0.3.0`，备好两个 Linux 首装归档、`release.pub`、`release.pem`、`SHA256SUMS` 和 `SHA256SUMS.sig`。传入 Agent 实际使用的节点地址和签发中心 TLS 证书的公开 CA。生成器使用 OpenSSL 3 验证发布者签名和归档摘要，收录两个架构的 Agent、配套单元、发布公钥及该中心的连接信息。所选发行版有 `bin/pto-executor` 时还会收录节点执行器。通过受信任的连接分发生成的安装包。[平台发行版](https://github.com/pypto-tools/pto-center/releases)
+
+```sh
+python3 scripts/package-agent-installer.py --release-dir dist/v0.3.0 \
+  --center https://100.64.0.10:8081 --ca /path/to/center-ca.pem \
+  --out dist/pto-agent-install.pyz
+```
+
+如站点使用自己的平台发布密钥，给生成器传入 `--publisher-sha256 <指纹>`。使用建站时留存的可信 `release.pem` 运行 `sha256sum release.pem` 可取得该指纹。生成器会用对应的公钥验证发行签名，并核对每份归档的摘要。
+
+#### 启用节点 root 执行器
+
+`pto-executor.service` 以 root（UID 0）运行，系统操作共用这一个执行器。它通过 `/run/pto-executor.sock` 接受本机 Agent 的请求，并向 Center 复核任务。网页上的分组授权适用于后续的每次部署。Agent、只读探测和工具适配器使用普通服务账号。[执行器服务单元](../deploy/pto-executor.service) · [套接字单元](../deploy/pto-executor.socket)
+
+1. **准备平台。** 先将 Center 和目标 Agent 工作进程更新至 v0.3.0 或后续支持执行器的版本。v0.2.3 的首装归档只包含 Center 和 Agent，已接入的 v0.2.3 节点需要用更新后的安装包加装执行器。对于已经通过系统包安装的原生服务，可给生成器加上 `--native-units /path/to/units.json`，文件内容例如 `{"caddy":"caddy.service"}`。使用受管服务模板的工具可以直接采用默认映射。
+2. **准备节点。** 执行器将受管服务安装到 `/opt/pto-managed`，要求 `/opt` 归 root 所有，组和其他用户均无写权限。可用 `stat -c '%A %U:%G %n' /opt` 核对。新机照常运行前文的 `--node` 命令，新安装包会在启动 Agent 前启用执行器套接字。已接入的标准节点使用下面的加装命令，沿用原节点凭据、Agent 基础程序及工作进程。后续可用同一命令从新版安装包替换旧执行器，保留本机维护的服务映射。执行器升级等待正在处理的操作结束。
+
+```sh
+sudo python3 ~/pto-agent-install.pyz --node ci-test-01 --add-executor
+systemctl is-active pto-executor.socket
+```
+
+3. **在网页授权。** 打开「工具与配置」，选择已注册的工具版本和需要 root 的动作，点「设置 root 动作授权」，勾选 `CI`、`User` 或「未分组」，保存。节点属于任一获准的组即可执行。然后选择目标节点，预览并发布。工作流中使用的安装和配置动作分别授权。清空动作的分组可撤销；尚在排队的任务会被拦下。授权在相同工具、发布者、操作及输入契约的各版本间沿用。
+4. **核对结果。** 「主机清单」的 Agent 版本下方显示该节点是否已上报 root 执行器。执行器加装或停用后，在线 Agent 会在下一次主机采样时更新状态，正常间隔为 30 秒。若仍提示「尚未上报 root 执行器」，核实工作进程版本及套接字状态。「发布记录」可查看逐机结果和安装阶段。执行器由套接字按需启动，可用 `journalctl -u pto-executor.service -n 50` 排查。机器断电又缺少终态回执时，核对本机服务与 `/var/lib/pto-executor/<任务ID>.json` 后再决定是否发起新任务。
+
+已部署的原生服务映射位于 `/home/pypto-tools/pto-agent/config/executor-units.json`。主机管理员修改后，执行 `sudo systemctl try-restart pto-executor.service` 使运行中的执行器重新加载。需要安装特定系统软件包或操作原有目录的工具，可预置该动作对应的维护单元。[系统操作和维护单元约定](tool-integration.md#接入需要-root-的动作)
+
+#### 手动安装
+
+在目标机准备 `pto-agent` 普通服务账号和 `/home/pypto-tools/pto-agent/{app,config,state}`。把匹配该机 Linux 架构的基础程序放入 `app/pto-agent`。将注册码写入 `config/invite`，发布公钥放入 `config/release.pub`，签发中心 TLS 证书的 CA 放入 `config/center-ca.pem`。服务账号需要能读取这三个文件，并拥有可写、允许执行、模式为 `0700` 的 `state/`。
+
+在 `config/agent.env` 填入与注册码一致的节点名和中心的 **HTTPS 节点地址**。下面的配置对应上文示例。
 
 ```ini
 NODE_NAME=ci-test-01
@@ -191,7 +235,7 @@ sudo systemctl enable --now pto-agent.service
 
 同一台主机可以同时属于 `CI` 和 `User`。管理员在「主机清单 → 编辑分组」中调整成员关系。「工具与配置」的「全选筛选结果」按节点名去重。在 Control Center 创建先 `CI` 后 `User` 的分批发布轮次时，共用机器只进入第一批。
 
-示例单元只允许 Agent 写自己的状态目录。业务工具如果需要修改其原生配置目录，还要为该路径配置服务账号的文件权限及对应的 systemd 写入范围。
+示例单元允许 Agent 写自己的状态目录。需要修改系统安装或原生配置的业务工具可以使用节点 root 执行器。[系统操作协议](tool-integration.md#接入需要-root-的动作)
 
 ## 首批工具
 
@@ -201,6 +245,7 @@ sudo systemctl enable --now pto-agent.service
 |---|---|---|
 | `demo-info`（示例） | 可以 | 安装包内 CLI，并从实际入口读取版本。[清单](../examples/demo-info/pto-tool.json) |
 | `demo-service`（示例） | 可以，可预填配置 | 在 Agent 状态目录中演练安装、更新、激活、回退、按字段配置和自定义动作。[清单](../examples/demo/pto-tool.json) |
+| `demo-managed`（示例） | 可以，可预填配置 | 通过节点 root 执行器部署真实 systemd 服务、更新或回退、修改工作进程数、执行自定义重启，并从运行实例读回版本和配置。[清单](../examples/managed-service/pto-tool.json) |
 | `pto-system-doctor` | 尚缺 `install` | 识别标准安装，读取和修改 `resource-guard.conf` 中的健康轮询间隔及告警冷却时间。写入保留其他字段、注释及权限，结果为待激活。[清单](../integrations/pto-system-doctor/pto-tool.json) |
 | `npu-taskqueue` | 尚缺 `install` | 识别标准安装和发布标记，通过原生 `task-submit` 查询队列摘要、NPU 使用统计。接管更新还需对接原工具的更新预约、空闲队列和受限路径。[清单](../integrations/npu-taskqueue/pto-tool.json) |
 

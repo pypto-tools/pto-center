@@ -10,6 +10,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      AGENT_VERSION: v0.0.0-systemd-test
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +29,7 @@ jobs:
       - run: go test -race ./...
         env:
           PTO_CHROME: /usr/bin/google-chrome
-      - run: python3 -B tests/test_pilot_adapters.py
+      - run: python3 -B -m unittest discover -s tests -p 'test_*.py'
       - run: node --check internal/center/app.js
       - run: node --check internal/center/notices.js
       - run: node --check internal/center/login.js
@@ -36,3 +38,11 @@ jobs:
       - run: node --check internal/center/workflows.js
       - run: node --check internal/center/publishers.js
       - run: make build
+      - name: Exercise the installed root executor on the disposable runner
+        run: |
+          # Match the root executor's directory ownership and permissions on this disposable VM.
+          sudo chown root:root /opt
+          sudo chmod go-w /opt
+          stat -c '%A %U:%G %n' /opt
+          go test -c -o "$RUNNER_TEMP/pto-systemd.test" ./tests
+          sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" AGENT_VERSION="$AGENT_VERSION" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v

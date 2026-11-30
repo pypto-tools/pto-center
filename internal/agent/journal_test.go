@@ -96,7 +96,7 @@ task = json.load(sys.stdin)
 data = {"presence":"present","installedVersion":"v2","runningVersion":"v1"} if task["action"] == "probe" else None
 print(json.dumps({"status":"succeeded","data":data}))
 `)}
-	rep := a.execute(context.Background(), p.Task{ID: id, Action: "activate", Version: "v2"}, tool, b, nil)
+	rep := a.execute(context.Background(), p.Task{ID: id, Action: "activate", Version: "v2"}, tool, b, nil, "")
 	if rep.Result.Status != "unknown" || rep.Inventory.Running != "v1" {
 		t.Fatal(rep)
 	}

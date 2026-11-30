@@ -300,7 +300,9 @@ function fleetTable() {
         const history = button(o.runningVersion, () => showAgentVersions(n.name));
         history.className = 'group-edit';
         history.setAttribute('aria-label', n.name + ' 的 Agent 版本记录');
-        return stack(history, o.platform);
+        const cell = stack(history, o.platform);
+        cell.append(make('small', o.executor ? '已上报 root 执行器' : '未上报 root 执行器'));
+        return cell;
       }
       if (!o) return badge('等待盘点', 'wait');
       if (o.presence !== 'present') return badge(presence[o.presence] || '未知');
@@ -455,6 +457,7 @@ function chooseTool() {
   chosen.clear();
   action = null;
   fields = [];
+  el('executor-grants').hidden = true;
   if (!tool) return;
   el('actions').replaceChildren();
   const all = [
@@ -481,6 +484,7 @@ function matches(n) {
 }
 function eligible(n) {
   if (!n.enrolled) return false;
+  if (tool?.manifest.systemActions?.[action?.id] && !observation(n.name, 'pto-agent')?.executor) return false;
   if (tool?.manifest.id === 'pto-agent' && agentTargetHint(n)) return false;
   if (!action || action.id === 'probe') return true;
   const o = observation(n.name, tool.manifest.id);
@@ -537,7 +541,8 @@ function targets() {
     };
     const o = observation(n.name, tool.manifest.id);
     const why = cb.disabled && n.enrolled
-        ? (tool.manifest.id === 'pto-agent' ? agentTargetHint(n) : !o ? '等待盘点' : action?.id === 'install' && o.presence === 'present' ? '已安装' :
+        ? (tool.manifest.systemActions?.[action?.id] && !observation(n.name, 'pto-agent')?.executor ? '尚未上报 root 执行器' :
+            tool.manifest.id === 'pto-agent' ? agentTargetHint(n) : !o ? '等待盘点' : action?.id === 'install' && o.presence === 'present' ? '已安装' :
             o.presence === 'present' ? '不支持此操作' : presence[o.presence]) : '';
     label.append(cb, stack(n.name, [groupText(n), why].filter(Boolean).join(' · ')), connectionBadge(n));
     list.append(label);
@@ -556,6 +561,9 @@ function selectAction(a, b) {
   if (action?.id === a.id) return;
   ++previewGeneration;
   action = a;
+  const operation = tool.manifest.systemActions?.[a.id];
+  el('executor-grants').hidden = !operation || state.role !== 'admin';
+  el('executor-grants').onclick = () => tryRun(() => editExecutorGrants(tool, a, operation));
   if (a.supportsBatch === false && chosen.size > 1) chosen.clear();
   fields = [];
   el('actions').querySelectorAll('button').forEach(x => {
@@ -787,9 +795,10 @@ function register() {
     await finishDialog(inputs[0]);
   }));
 }
-function groupEditor(root, current) {
+function groupEditor(root, current, grants = false) {
   const selected = new Set(current);
   const names = new Set(state.nodes.flatMap(n => n.groups).concat(current).sort());
+  if (grants) names.add('');
   const field = make('fieldset'), choices = make('div'), entry = make('div'), input = make('input');
   field.className = 'group-editor';
   choices.className = 'group-choices';
@@ -813,10 +822,32 @@ function groupEditor(root, current) {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); }
   };
   entry.append(input, button('添加分组', add));
-  field.append(make('legend', '所属分组（可多选）'), choices, entry);
+  field.append(make('legend', grants ? '允许执行的主机分组' : '所属分组（可多选）'), choices, entry);
   root.append(field);
   draw();
   return () => { add(); return [...selected]; };
+}
+async function editExecutorGrants(selectedTool, selectedAction, operation) {
+  const root = modal(selectedTool.manifest.id + ' · ' + selectedAction.title);
+  const summary = make('p', 'root 操作 · ' + operation);
+  root.append(summary);
+  const bundle = selectedTool.digest, action = selectedAction.id;
+  const current = await api('executor-grants?' + new URLSearchParams({bundle, action}));
+  if (!summary.isConnected || !el('dialog').open) return;
+  const groups = groupEditor(root, current, true);
+  const editor = root.querySelector('fieldset');
+  const save = button('保存授权', async () => {
+    if (save.disabled) return;
+    const requested = groups();
+    editor.disabled = save.disabled = true;
+    try {
+      await api('executor-grants', {bundle, action, expectedGroups: current, groups: requested});
+      await finishDialog(save);
+    } finally {
+      editor.disabled = save.disabled = false;
+    }
+  });
+  root.append(save);
 }
 function editGroups(node) {
   const root = modal('编辑分组 · ' + node.name);

@@ -101,15 +101,48 @@ func (r adapter) install(ctx context.Context, t p.Task, tool p.Tool, observed p.
 		}
 	}
 
+	accept := func(event p.Result) error {
+		if _, claimed := event.Phases["install"]; r.system != nil && claimed {
+			return errors.New("root 安装的适配器只应上报环境检查阶段")
+		}
+		return s.accept(event)
+	}
 	res, err := r.call(ctx, t, func(event p.Result) error {
-		if err := s.accept(event); err != nil {
+		if err := accept(event); err != nil {
 			return err
 		}
 		s.publish(event)
 		return nil
 	})
 	if err == nil {
-		err = s.accept(res)
+		err = accept(res)
+	}
+	if r.system != nil {
+		preflight := s.phases["preflight"]
+		if err != nil || res.Status != "succeeded" || (preflight.State != "" && preflight.State != "succeeded") {
+			switch {
+			case err != nil:
+				res = p.Result{Status: "unknown", Summary: err.Error()}
+			case preflight.State == "failed":
+				res.Status = "failed"
+				if preflight.Summary != "" {
+					res.Summary = preflight.Summary
+				}
+			case res.Status == "succeeded" || res.Status == "pending-activation":
+				res = p.Result{Status: "unknown", Summary: "未收到环境检查的成功回执"}
+			}
+			if preflight.State != "failed" {
+				s.phases["preflight"] = p.NewPhase(res.Status, "", res.Summary)
+			}
+			s.phases["install"], s.phases["verify"] = notRun, notRun
+			return finish(res)
+		}
+		if preflight.State == "" {
+			s.phases["preflight"] = p.NewPhase("succeeded", "", "适配器环境检查通过")
+		}
+		s.phases["install"] = p.NewPhase("running", "", "正在执行已授权的系统安装")
+		s.publish(p.Result{Status: "progress", Summary: s.phases["install"].Summary})
+		res = r.system(ctx)
 	}
 	if err != nil {
 		// A timeout or malformed final record cannot establish whether a write completed.

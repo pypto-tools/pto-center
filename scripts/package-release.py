@@ -21,10 +21,14 @@ def write_bootstrap(dest, images, repo):
     with dest.open("xb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w") as archive:
             for name, data in images.items():
-                for filename, contents, mode in (
+                entries = [
                     ("bin/" + name, data, 0o755),
                     ("deploy/" + name + ".service", (repo / "deploy" / (name + ".service")).read_bytes(), 0o644),
-                ):
+                ]
+                if name == "pto-executor":
+                    entries.extend(("deploy/" + unit, (repo / "deploy" / unit).read_bytes(), 0o644)
+                                   for unit in ("pto-executor.socket", "pto-managed@.service"))
+                for filename, contents, mode in entries:
                     item = tarfile.TarInfo(filename)
                     item.size, item.mode = len(contents), mode
                     archive.addfile(item, io.BytesIO(contents))
@@ -42,14 +46,15 @@ def package(args, repo, out, scratch):
         if (meta["version"], meta["platform"], meta["revision"]) != (args.version, "linux/" + arch, revision):
             raise ValueError(f"{arch}: build does not match the selected version, platform and Git commit")
         images = {}
-        for name in components:
+        for name in (*components, "pto-executor"):
             file = source / name
             data = file.read_bytes()
             if (sha(data) != meta["hashes"][name] or data[:6] != b"\x7fELF\x02\x01"
                     or int.from_bytes(data[18:20], "little") != machine):
                 raise ValueError(f"{arch}/{name}: binary checksum or ELF platform mismatch")
             images[name] = data
-            inputs[name].extend(["--binary", file])
+            if name in inputs:
+                inputs[name].extend(["--binary", file])
         write_bootstrap(out / f"pto-center-{args.version}-linux-{arch}.tar.gz", images, repo)
 
     pub = out / "release.pub"

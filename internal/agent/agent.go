@@ -35,8 +35,10 @@ type Agent struct {
 	Local                   bool
 	Timeout                 time.Duration
 	UpgradeTimeout          time.Duration
+	ExecutorSocket          string
 	managed                 bool
 	runningBundle           string
+	workerInstance          string
 }
 
 func (a Agent) credential() (string, error) {
@@ -93,6 +95,11 @@ func (a Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var instance [32]byte
+	if _, err := rand.Read(instance[:]); err != nil {
+		return err
+	}
+	a.workerInstance = hex.EncodeToString(instance[:])
 	if a.Timeout <= 0 {
 		a.Timeout = 5 * time.Minute
 	}
@@ -163,7 +170,11 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	h.Set("X-PTO-Node", a.Name)
 	inv := a.selfInventory()
 	h.Set(p.AgentVersionHeader, inv.Running)
+	h.Set(p.WorkerInstanceHeader, a.workerInstance)
 	h.Set(p.AgentPlatformHeader, inv.Platform)
+	if inv.Executor {
+		h.Set(p.ExecutorHeader, "1")
+	}
 	h.Set(p.ToolPublisherHeader, "1")
 	if a.managed {
 		h.Set(p.AgentManagedHeader, "1")
@@ -391,7 +402,7 @@ func (a Agent) handle(ctx context.Context, key string, t p.Task, emit func(p.Res
 				if err = localfiles.Replace(path, data, 0600); err != nil {
 					return reply, err
 				}
-				reply = a.execute(ctx, t, tool, release, emit)
+				reply = a.execute(ctx, t, tool, release, emit, key)
 			}
 		}
 	}
@@ -413,6 +424,7 @@ func (a Agent) handle(ctx context.Context, key string, t p.Task, emit func(p.Res
 type adapter struct {
 	path, dir, payload string
 	timeout            time.Duration
+	system             func(context.Context) p.Result
 }
 
 func (r adapter) call(ctx context.Context, t p.Task, emit func(p.Result) error) (p.Result, error) {
@@ -562,7 +574,7 @@ func (r adapter) observe(ctx context.Context, t p.Task, tool p.Tool) (p.Inventor
 	}
 	return o, nil
 }
-func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, emit func(p.Result) error) p.Reply {
+func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, emit func(p.Result) error, key string) p.Reply {
 	reply := p.Reply{ID: t.ID}
 	end := func(state, msg string) p.Reply { reply.Result = p.Result{Status: state, Summary: msg}; return reply }
 	work, err := os.MkdirTemp(a.Dir, "run-")
@@ -570,7 +582,17 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 		return end("failed", err.Error())
 	}
 	defer os.RemoveAll(work)
-	run := adapter{filepath.Join(work, "adapter"), filepath.Join(a.Dir, "tools", tool.Manifest.ID), filepath.Join(work, "payload"), a.Timeout}
+	run := adapter{path: filepath.Join(work, "adapter"), dir: filepath.Join(a.Dir, "tools", tool.Manifest.ID), payload: filepath.Join(work, "payload"), timeout: a.Timeout}
+	if t.RequiresExecutor != (tool.Manifest.SystemActions[t.Action] != "") {
+		return end("failed", "任务与签名清单声明的系统操作不符")
+	}
+	if tool.Manifest.SystemActions[t.Action] != "" {
+		if a.ExecutorSocket == "" {
+			return end("failed", "此节点未配置 root 执行器")
+		}
+		dispatch := t
+		run.system = func(ctx context.Context) p.Result { return a.systemStep(ctx, dispatch, key) }
+	}
 	if err = os.MkdirAll(run.dir, 0700); err != nil {
 		return end("failed", err.Error())
 	}
@@ -631,8 +653,8 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 		}
 	}
 	if t.Action == "apply-config" {
-		if t.RequireTargetVersion && (o.Installed != t.Version || o.Running != t.Version) {
-			return end("conflict", "本机安装版本或运行版本已偏离工作流目标")
+		if (t.RequireTargetVersion || t.RequiresExecutor) && (o.Installed != t.Version || o.Running != t.Version) {
+			return end("conflict", "本机安装版本或运行版本与配置目标不符")
 		}
 		if t.SchemaVersion != o.SchemaVersion || len(t.Values) == 0 {
 			return end("conflict", "配置版本不匹配")
@@ -677,6 +699,9 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 			state = "unknown"
 		}
 		return end(state, err.Error())
+	}
+	if res.Status == "succeeded" && run.system != nil {
+		res = run.system(ctx)
 	}
 	reply.Result = res
 	if action.Effect == "change" {

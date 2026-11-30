@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -205,7 +206,11 @@ func (s *Server) AdminHandler() http.Handler {
 			case "/tool-release.yml":
 				w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 				w.Header().Set("Content-Disposition", `attachment; filename="publish-tool.yml"`)
-				w.Write(toolReleaseWorkflow)
+				workflow := string(toolReleaseWorkflow)
+				if v := buildversion.Release; strings.HasPrefix(v, "v") && p.Version.MatchString(v) {
+					workflow = strings.Replace(workflow, "PTO_PACK_VERSION: latest", "PTO_PACK_VERSION: "+v, 1)
+				}
+				io.WriteString(w, workflow)
 			case "/api/version":
 				if err := s.Store.db.PingContext(r.Context()); err != nil {
 					problem(w, http.StatusServiceUnavailable, err)
@@ -277,6 +282,8 @@ func (s *Server) AdminHandler() http.Handler {
 					return
 				}
 				respond(w, 200, history)
+			case "/api/executor-grants":
+				s.executorGrants(w, r, admin)
 			case "/api/rollout":
 				id := r.URL.Query().Get("id")
 				if !p.Digest.MatchString(id) {
@@ -332,6 +339,8 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
+		case "/api/executor-grants":
+			s.executorGrants(w, r, admin)
 		case "/api/tool-publisher", "/api/check-tool-release":
 			if !admin {
 				http.Error(w, "administrator required", 403)
@@ -632,7 +641,13 @@ func (s *Server) NodeHandler() http.Handler {
 		}
 		node := r.Header.Get("X-PTO-Node")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || !s.Store.Auth(node, token) {
+		authenticated, err := s.Store.authenticate(node, token)
+		if err != nil {
+			log.Printf("authenticate node: %v", err)
+			http.Error(w, "无法核对节点身份", http.StatusInternalServerError)
+			return
+		}
+		if !ok || !authenticated {
 			http.Error(w, "invalid node credential", 403)
 			return
 		}
@@ -646,7 +661,7 @@ func (s *Server) NodeHandler() http.Handler {
 				problem(w, 400, err)
 				return
 			}
-			if err := s.Store.saveHostStatus(node, token, *status); err != nil {
+			if err := s.Store.saveHostStatus(node, token, *status, r.Header.Get(p.AgentVersionHeader), r.Header.Get(p.ExecutorHeader), r.Header.Get(p.WorkerInstanceHeader)); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					http.Error(w, "invalid node credential", 403)
 				} else {
@@ -659,6 +674,21 @@ func (s *Server) NodeHandler() http.Handler {
 		}
 		if r.URL.Path == "/connect" {
 			s.servePeer(w, r, node)
+			return
+		}
+		if id, ok := strings.CutPrefix(r.URL.Path, "/executor-tasks/"); ok && p.Digest.MatchString(id) {
+			task, err := s.Store.executorTask(node, token, id)
+			if err != nil {
+				var denied executorDenied
+				if errors.Is(err, sql.ErrNoRows) || errors.As(err, &denied) {
+					http.Error(w, "当前节点没有已派发且已授权的管理员系统任务", http.StatusForbidden)
+				} else {
+					log.Printf("load executor task %s for %s: %v", id, node, err)
+					http.Error(w, "无法读取管理员系统任务", http.StatusInternalServerError)
+				}
+				return
+			}
+			respond(w, 200, task)
 			return
 		}
 		if digest, ok := strings.CutPrefix(r.URL.Path, "/tool-publishers/"); ok && p.Digest.MatchString(digest) {

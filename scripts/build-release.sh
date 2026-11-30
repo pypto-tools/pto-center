@@ -10,6 +10,8 @@ flags="-s -w -X github.com/pypto-tools/pto-center/internal/buildversion.Release=
 GOOS=linux GOARCH="$arch" CGO_ENABLED=1 go build -mod=readonly -trimpath -tags netgo,osusergo,sqlite_omit_load_extension \
   -ldflags "$flags -linkmode=external -extldflags=-static" -o "$out/pto-center" ./cmd/pto-center
 GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "$flags" -o "$out/pto-agent" ./cmd/pto-agent
+GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "$flags" -o "$out/pto-executor" ./cmd/pto-executor
+[[ $("$out/pto-executor" --version) == "$version" ]]
 [[ $("$out/pto-center" --version) == "$version" && $("$out/pto-agent" --version) == "$version" ]]
 trial=$(mktemp -d)
 trap 'rm -rf -- "$trial"' EXIT
@@ -21,6 +23,6 @@ import hashlib, json, sys
 from pathlib import Path
 dest, version, arch, revision = sys.argv[1:]
 root = Path(dest)
-hashes = {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in ('pto-center', 'pto-agent')}
+hashes = {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in ('pto-center', 'pto-agent', 'pto-executor')}
 (root/'build.json').write_text(json.dumps(dict(version=version, platform='linux/'+arch, revision=revision, hashes=hashes))+'\n')
 PY

@@ -291,9 +291,16 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 	if _, err = tx.Exec("INSERT INTO workflow_runs(id,snapshot,nodes,actor,created) VALUES(?,?,?,?,?)", in.RequestID, snapshot, nodeBytes, actor, time.Now().Unix()); err != nil {
 		return "", err
 	}
-	first, err := registeredTool(tx, w.Steps[0].Bundle)
-	if err != nil {
-		return "", err
+	tools := make([]p.Tool, len(w.Steps))
+	for i, step := range w.Steps {
+		if tools[i], err = registeredTool(tx, step.Bundle); err != nil {
+			return "", err
+		}
+	}
+	operations := w.operations()
+	scopes := make([]string, len(operations))
+	for i, op := range operations {
+		scopes[i] = s.grantScope(tools[op.step-1], op.action)
 	}
 	for _, node := range nodes {
 		var enrolled, busy bool
@@ -309,7 +316,18 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		if busy {
 			return "", fmt.Errorf("%w：%s 正在执行这个工作流", errWorkflowConflict, node)
 		}
-		if err := queueWorkflowTask(tx, in.RequestID, 1, newTask(node, first, "install"), actor); err != nil {
+		for i, op := range operations {
+			tool := tools[op.step-1]
+			task := p.Task{Node: node, Tool: tool.Manifest.ID, Action: op.action}
+			if err := checkExecutorScope(tx, scopes[i], task); err != nil {
+				var denied executorDenied
+				if errors.As(err, &denied) {
+					return "", workflowInputError(denied)
+				}
+				return "", err
+			}
+		}
+		if err := queueWorkflowTask(tx, in.RequestID, 1, newTask(node, tools[0], "install"), actor); err != nil {
 			return "", err
 		}
 	}

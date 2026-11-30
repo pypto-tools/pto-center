@@ -59,6 +59,16 @@ func newLab(t *testing.T) *lab {
 }
 func (l *lab) request(role, method, path string, input, out any) int {
 	l.t.Helper()
+	code, body := l.requestBody(role, method, path, input)
+	if out != nil && code < 300 {
+		if err := json.Unmarshal(body, out); err != nil {
+			l.t.Fatalf("%s: %v", body, err)
+		}
+	}
+	return code
+}
+func (l *lab) requestBody(role, method, path string, input any) (int, []byte) {
+	l.t.Helper()
 	raw, err := json.Marshal(input)
 	if err != nil {
 		l.t.Fatal(err)
@@ -79,12 +89,7 @@ func (l *lab) request(role, method, path string, input, out any) int {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	if out != nil && res.StatusCode < 300 {
-		if err = json.Unmarshal(body, out); err != nil {
-			l.t.Fatalf("%s: %v", body, err)
-		}
-	}
-	return res.StatusCode
+	return res.StatusCode, body
 }
 func (l *lab) bundle(version string) p.Tool {
 	l.t.Helper()

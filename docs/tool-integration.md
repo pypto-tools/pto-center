@@ -1,6 +1,6 @@
 # 工具仓库接入指南
 
-一个工具要出现在「安装工作流」的下拉框里，需要发布一个声明 `install` 的签名包，并由管理员把这个版本注册到 Center。安装命令写在工具仓库的适配器里。工作流保存工具版本、执行顺序和要下发的配置字段，管理员在网页上选好这些内容就能使用。
+一个工具要出现在「安装工作流」的下拉框里，需要发布一个声明 `install` 的签名包，并由管理员把这个版本注册到 Center。普通账号能完成的安装写在工具适配器里，需要 root 的步骤在清单中声明对应系统操作。工作流保存工具版本、执行顺序和要下发的配置字段。[接入需要 root 的动作](#接入需要-root-的动作)
 
 ## 受管服务发包准则
 
@@ -56,6 +56,42 @@ Agent 在 `probe` 判定工具尚未安装时会跳过自定义动作。如果�
 环境检查通过时，先上报 `preflight.succeeded`，再上报 `install.running`，最后报告安装入口的结果。每个阶段可附独立的 `summary`（最多 1024 字节），省略时沿用本行的顶层摘要。`code` 是可供自动化识别的原因码，使用小写字母开头，后接小写字母、数字、下划线或连字符，最长 64 个字符。原生命令退出码可以放进顶层 `data` 作为诊断信息。[可运行的适配器示例](../examples/demo-info/adapter.py)
 
 `verify`（安装验收）由 Agent 在独立的 `probe` 中核对目标版本。安装入口成功、旧进程仍在服务时，安装阶段可成功，验收显示「待激活」。Center 按主机和任务保存各阶段最近一次回执。在「安装工作流 → 运行记录」和「发布记录 → 逐机任务」都可以回看。已有安装可跳过前两阶段，用盘点结果验收。旧包可继续只返回最终结果，缺少证据的阶段显示「未上报」。升级 Center 和 Agent 后即可收集新回执。
+
+## 接入需要 root 的动作
+
+在 `pto-tool.json` 的 `capabilities` 或 `actions` 声明动作，再用 `systemActions` 将需要 root 的变更动作指向对应操作。以下是一个可以由 Center 安装、配置和重启的服务的清单片段。[完整清单](../examples/managed-service/pto-tool.json)
+
+```json
+"systemActions": {
+  "install": "deploy",
+  "update": "deploy",
+  "rollback": "deploy",
+  "apply-config": "configure",
+  "custom.restart": "restart"
+}
+```
+
+| 系统操作 | 工具维护者提供的内容 | 执行器做什么 |
+|---|---|---|
+| `deploy` | 把前台服务程序作为签名 `payload`。如有配置 Schema，提供能校验通过的对象默认值。用于 `install`、`update`、`rollback`。 | 将程序安装到 `/opt/pto-managed/<工具ID>/releases/<摘要>/program`，切换 `current`，启动或重启 `pto-managed@<工具ID>.service`。启动失败时尝试恢复。服务用独立的 systemd 动态账号运行。 |
+| `configure` | 为 `apply-config` 提供配置 Schema，并让进程读取环境变量 `PTO_SERVICE_CONFIG` 指向的 JSON 文件。 | 对照预览基线，只改选中的字段，校验完整对象，原子写入后重启。重启失败时尝试恢复原配置。 |
+| `start`、`stop`、`restart`、`reload` | 对 `activate` 或某个 `effect: "change"` 的自定义按钮声明操作。声明 `reload` 的程序应能处理 SIGHUP。 | 对本工具的受管单元执行相应操作。 |
+| `restart-native`、`reload-native` | 给已有服务声明激活或自定义动作，由主机管理员登记固定映射，例如 `{"caddy":"caddy.service"}`。 | 调用本机映射指定的现有 systemd 单元。[映射部署](running.md#启用节点-root-执行器) |
+| `native-maintenance` | 复杂的系统操作由主机管理员预置 root 管理的 `Type=oneshot` 模板 `pto-maint-<工具ID>-<动作ID>@.service`。 | 启动该模板以任务 ID 为名的实例。例如 `queue` 工具的 `custom.drain` 对应 `pto-maint-queue-custom.drain@.service`。 |
+
+执行器在切换程序前核对现有配置。受管单元启动后需在两秒观察期内保持活动，之后 Agent 再用工具自己的 `probe` 验收。节点保留当前版本、上一个可回退版本以及待核对任务涉及的版本。更早的版本可从 Center 的签名包重新部署。
+
+原生维护单元可以从 `/var/lib/pto-executor/requests/%i/` 读取只读的 `task.json` 和已验签的 `payload`。其中 `%i` 是 systemd 实例的任务 ID。由本机预置实现处理输入、校验原生配置并实施操作。处理 `apply-config` 时在写锁内核对 `expected` 和任务指定的目标版本。成功后执行器清理这些输入，结果无法确认时保留现场。
+
+对这些动作，适配器先以普通账号检查运行条件，通过后返回 `succeeded` 交给执行器。受管 `install` 的适配器只上报 `preflight`，Agent 在调用执行器时记录 `install`，随后在 `verify` 调用 `probe` 核对已安装版本和实际运行版本。示例从当前服务进程写出的启动记录核对 systemd 的 InvocationID，`read-config` 读回托管字段。[示例适配器](../examples/managed-service/adapter.py) · [示例服务程序](../examples/managed-service/service)
+
+使用包含该协议的 CLI 在工具目录打包。在仓库根目录运行以下命令可生成示例包。正式发布时，使用新版 Center 下载的发布工作流，其 `PTO_PACK_VERSION` 对应 Center 的正式标签；开发构建可在本地用同一源码生成 CLI。
+
+```sh
+make build
+bin/pto-center pack --dir examples/managed-service --version v1 --payload service \
+  --signing-key /path/to/signing.key --out /tmp/demo-managed-v1.json
+```
 
 ## 从一个可安装的工具开始
 

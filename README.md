@@ -20,9 +20,10 @@ make demo
 
 | 我想做什么 | 从哪里开始 |
 |---|---|
-| 部署中心，让一台新机加入 | [NetBird 端口、systemd 与首次注册](docs/running.md#netbird-部署) |
+| 部署中心，让一台新机加入 | [Center 的 NetBird 部署](docs/running.md#netbird-部署) · [用单文件安装包接入 Agent](docs/running.md#首次接入一台-agent) |
 | 下载 Center 和 Agent，后续在网页升级 | [平台发行版](https://github.com/pypto-tools/pto-center/releases) · [首装验签和网页升级](docs/running.md#平台首装和网页升级) |
 | 给一台或多台机器按顺序安装软件、应用配置 | [创建、编辑和重跑工作流](docs/running.md#新主机与安装工作流) |
+| 从网页安装、配置或重启需要 root 的服务 | [在节点启用 root 执行器](docs/running.md#启用节点-root-执行器) · [为工具声明系统操作](docs/tool-integration.md#接入需要-root-的动作) |
 | 让自己的工具进入可安装列表，增加配置字段或操作按钮 | [工具仓库接入指南](docs/tool-integration.md) |
 | 让网页显示安装卡在哪一步、失败原因是什么 | [上报环境检查、安装和验收状态](docs/tool-integration.md#上报安装阶段) |
 | 为自己的服务发布新版本，决定哪些变更需要重新发包 | [受管服务发包准则](docs/tool-integration.md#受管服务发包准则) |

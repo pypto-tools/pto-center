@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pypto-tools/pto-center/internal/hoststatus"
+	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
 
 func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key string) error {
@@ -26,6 +27,14 @@ func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key st
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("X-PTO-Node", a.Name)
 	req.Header.Set("Content-Type", "application/json")
+	inv := a.selfInventory()
+	req.Header.Set(p.AgentVersionHeader, inv.Running)
+	req.Header.Set(p.WorkerInstanceHeader, a.workerInstance)
+	if inv.Executor {
+		req.Header.Set(p.ExecutorHeader, "1")
+	} else {
+		req.Header.Set(p.ExecutorHeader, "0")
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return err

@@ -1,0 +1,16 @@
+{
+  "apiVersion": "pto-center/v1",
+  "id": "demo-managed",
+  "source": {"type": "git", "repository": "pypto-tools/pto-center"},
+  "adapter": "adapter.py",
+  "capabilities": ["probe", "install", "update", "rollback", "read-config", "validate-config", "apply-config"],
+  "configSchema": "config.schema.json",
+  "configSchemaVersion": 1,
+  "actions": [
+    {"id": "custom.restart", "title": "重启示例服务", "effect": "change", "supportsBatch": true}
+  ],
+  "systemActions": {
+    "install": "deploy", "update": "deploy", "rollback": "deploy",
+    "apply-config": "configure", "custom.restart": "restart"
+  }
+}

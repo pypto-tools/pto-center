@@ -57,6 +57,12 @@
         ]
       }
     },
+    "systemActions": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": ["deploy", "configure", "restart", "reload", "start", "stop", "restart-native", "reload-native", "native-maintenance"]
+      }
+    },
     "configSchema": {
       "type": "string",
       "minLength": 1

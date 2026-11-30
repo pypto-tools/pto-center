@@ -32,11 +32,15 @@ func TestManifestAndSignature(t *testing.T) {
 		t.Fatal("referenced action schema did not enforce its field, required list and closure")
 	}
 	tests := map[string]func(map[string]any){
-		"unknown field":          func(m map[string]any) { m["exec"] = "unused" },
-		"unknown protocol":       func(m map[string]any) { m["apiVersion"] = "v2" },
-		"duplicate action":       func(m map[string]any) { a := m["actions"].([]any); m["actions"] = append(a, a[0]) },
-		"outside checkout":       func(m map[string]any) { m["adapter"] = "../adapter" },
-		"partial config support": func(m map[string]any) { m["capabilities"] = []string{"probe", "apply-config"} },
+		"unknown field":                      func(m map[string]any) { m["exec"] = "unused" },
+		"unknown protocol":                   func(m map[string]any) { m["apiVersion"] = "v2" },
+		"duplicate action":                   func(m map[string]any) { a := m["actions"].([]any); m["actions"] = append(a, a[0]) },
+		"outside checkout":                   func(m map[string]any) { m["adapter"] = "../adapter" },
+		"partial config support":             func(m map[string]any) { m["capabilities"] = []string{"probe", "apply-config"} },
+		"privileged probe":                   func(m map[string]any) { m["systemActions"] = map[string]string{"probe": "native-maintenance"} },
+		"privileged read-only custom action": func(m map[string]any) { m["systemActions"] = map[string]string{"custom.sample": "restart-native"} },
+		"incorrect system operation":         func(m map[string]any) { m["systemActions"] = map[string]string{"install": "restart"} },
+		"deploy needs a payload":             func(m map[string]any) { m["systemActions"] = map[string]string{"install": "deploy"} },
 		"closed wrapper rejects referenced fields": func(m map[string]any) {
 			actions := m["actions"].([]any)
 			input := actions[1].(map[string]any)["inputSchema"].(map[string]any)
