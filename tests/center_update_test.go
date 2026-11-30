@@ -229,8 +229,9 @@ func init() {
 		t.Fatal("viewer allowed to update", status)
 	}
 	if chrome := os.Getenv("PTO_CHROME"); chrome != "" {
-		d := startBrowser(t, chrome, secrets["admin"])
+		d := startBrowser(t, chrome)
 		d.call("Page.navigate", map[string]any{"url": "http://" + addr + "/#tools"})
+		d.submitLogin("admin", secrets["admin"])
 		d.wait(`document.querySelector('#center-running')?.textContent.includes('v1') && document.querySelector('#center-target').options.length === 4`)
 		d.eval(`window.realFetch = window.fetch.bind(window);
 let accepted = false;

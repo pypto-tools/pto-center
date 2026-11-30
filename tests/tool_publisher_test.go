@@ -49,8 +49,9 @@ func TestBrowserToolPublisherToAgent(t *testing.T) {
 	})
 	ui := httptest.NewServer(l.svc.AdminHandler())
 	defer ui.Close()
-	d := startBrowser(t, chrome, "test-admin")
+	d := startBrowser(t, chrome)
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.submitLogin("admin", "test-admin")
 	d.wait(`document.querySelector('#new-publisher')?.hidden === false`)
 	d.eval(`document.querySelector('#new-publisher').click();
 	  document.querySelector('input[placeholder="pto-system-doctor"]').value="demo-info";

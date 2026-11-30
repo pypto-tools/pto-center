@@ -43,6 +43,7 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
+ CREATE TABLE IF NOT EXISTS web_sessions(digest TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, invitation TEXT NOT NULL, credential TEXT NOT NULL DEFAULT '',seen INTEGER NOT NULL DEFAULT 0,group_name TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS node_extra_groups(node TEXT NOT NULL,position INTEGER NOT NULL,label TEXT NOT NULL,PRIMARY KEY(node,position),UNIQUE(node,label));
  CREATE TABLE IF NOT EXISTS host_status(node TEXT PRIMARY KEY,received INTEGER NOT NULL,raw BLOB NOT NULL);

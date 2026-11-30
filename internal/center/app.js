@@ -32,7 +32,7 @@ async function api(path, body) {
     headers: {'Content-Type': 'application/json', 'X-PTO-Request': '1'},
     body: JSON.stringify(body)
   };
-  const response = await fetch('/api/' + path, init);
+  const response = await webSession.request('/api/' + path, init);
   const text = await response.text();
   let data;
   try {
@@ -873,6 +873,16 @@ el('platform-sync').onclick = () => tryRun(async () => {
 el('center-upgrade').onclick = () => tryRun(() => switchCenter('update'));
 el('center-rollback').onclick = () => tryRun(() => switchCenter('rollback'));
 el('refresh').onclick = () => tryRun(() => refresh());
+el('logout').onclick = () => tryRun(webSession.logout);
+el('download-workflow').onclick = () => tryRun(async () => {
+  const response = await webSession.request('/tool-release.yml');
+  if (!response.ok) throw Error('下载发布工作流失败');
+  const link = make('a');
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = 'publish-tool.yml';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
 el('close').onclick = () => el('dialog').close();
 el('new-publisher').onclick = () => publisherPage.open();
 el('preview').onclick = () => tryRun(preview);

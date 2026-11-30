@@ -160,7 +160,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now pto-center.service
 ```
 
-从获准的 NetBird 设备打开管理端口（示例为 `https://100.64.0.10:8080`）。网页账号 `admin`、`viewer` 的密码分别保存在 `state/admin.token` 和 `state/viewer.token`。只读账号可查看状态和运行工具声明的只读查询。
+从获准的 NetBird 设备打开管理地址（示例为 `https://100.64.0.10:8080/login`）。在「登录控制台」输入 `admin` 或 `viewer`。两个账号的密码分别保存在中心状态目录的 `admin.token` 和 `viewer.token`。只读账号可查看状态和运行工具声明的只读查询。
+
+登录会话在当前标签页有效，最长 8 小时。刷新页面或升级 Center 后可继续操作。点击右上角「退出登录」会立即撤销该会话。网页只在登录时提交账号密码。运维脚本仍可通过 HTTPS Basic 认证访问管理 API。
 
 ### 首次接入一台 Agent
 

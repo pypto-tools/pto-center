@@ -64,6 +64,8 @@ h2 { font-weight: 670; font-size: 1.1rem; letter-spacing: -.025em; }
 .session { gap: 10px; margin-left: auto; font-size: .78rem; }
 #updated { color: #aaabb2; font-variant-numeric: tabular-nums; }
 #refresh { padding: 0 8px; font-size: .78rem; }
+#logout { background: transparent; border: 1px solid #51545a; color: #efeff1; padding: 0 9px; min-height: 30px; white-space: nowrap; }
+#logout:hover { background: #34353b; }
 #role { border-left: 1px solid #3c3d42; padding-left: 15px; color: #ececef; }
 .rail { grid-column: 1; grid-row: 2; position: sticky; align-self: start; top: var(--bar-height); height: calc(100dvh - var(--bar-height)); border-right: 1px solid #303136; min-width: 0; padding: 15px 10px; overflow: auto; z-index: 4; }
 .nav-closed .rail { visibility: hidden; padding: 0; border: 0; }
@@ -104,6 +106,16 @@ nav a[aria-current=page] { background: #32333a; color: #fbfbfc; font-weight: 600
 .history-icon { border: 1.5px solid currentColor; border-radius: 50%; }
 .history-icon::after { content: ""; position: absolute; width: 4px; height: 5px; top: 2px; left: 6px; border-left: 1.5px solid; border-bottom: 1.5px solid; }
 main { grid-column: 2; grid-row: 2; width: 100%; max-width: 1500px; min-width: 0; margin: 0 auto; padding: clamp(1.8rem, 4vw, 3.8rem); }
+.sign-in { grid-area: 1 / 1 / -1 / -1; display: grid; place-items: center; min-height: 100dvh; max-width: none; padding: 20px; }
+.sign-in-card { width: min(100%, 360px); padding: 32px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+.sign-in-card .brand { margin-bottom: 28px; }
+.sign-in-card h1 { font-size: 1.6rem; margin-bottom: 20px; }
+.sign-in-card form { display: grid; gap: 7px; }
+.sign-in-card label { font-weight: 600; margin-top: 8px; }
+.sign-in-card input { width: 100%; }
+.sign-in-card button { margin-top: 12px; }
+#login-message { color: var(--secondary); font-size: .86rem; }
+#login-message:empty { display: none; }
 .page-head, .panel-head, .dialog-head, .publish-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem; }
 .page-head { margin: 0 0 1.65rem; min-height: 46px; }
 .panel, dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
