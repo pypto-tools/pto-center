@@ -2,7 +2,6 @@ package tests_test
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +75,16 @@ func (d *devTools) wait(expr string) {
 	}
 	d.t.Fatalf("browser condition timed out: %s", expr)
 }
-func startBrowser(t *testing.T, chrome, password string) devTools {
+func (d *devTools) submitLogin(username, password string) {
+	d.t.Helper()
+	d.wait(`typeof webSession !== 'undefined' && !!document.querySelector('#login-form:not([inert])')`)
+	userJSON, _ := json.Marshal(username)
+	passJSON, _ := json.Marshal(password)
+	d.eval(fmt.Sprintf(`document.querySelector('#username').value=%s;
+		document.querySelector('#password').value=%s; document.querySelector('#login-form').requestSubmit(); true`, userJSON, passJSON))
+}
+
+func startBrowser(t *testing.T, chrome string) devTools {
 	t.Helper()
 	profile := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -182,9 +190,31 @@ func startBrowser(t *testing.T, chrome, password string) devTools {
 	stopStartup()
 	poll.Stop()
 	d := devTools{t: t, conn: conn}
-	d.call("Network.enable", map[string]any{})
-	d.call("Network.setExtraHTTPHeaders", map[string]any{"headers": map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:"+password))}})
 	return d
+}
+
+func TestBrowserWebLogin(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test browser sessions")
+	}
+	l := newLab(t)
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.wait(`location.pathname === '/login' && !!document.getElementById('login-form') && !document.getElementById('tool')`)
+	d.submitLogin("admin", "incorrect")
+	d.wait(`document.querySelector('#login-message').textContent.includes('账号或密码错误') && !document.querySelector('#password').value`)
+	d.submitLogin("viewer", "test-viewer")
+	d.wait(`location.pathname === '/' && location.hash === '#tools' && document.querySelector('#role')?.textContent === '只读用户' && document.querySelector('#new-publisher').hidden`)
+	d.call("Page.reload", map[string]any{})
+	d.wait(`document.querySelector('#role')?.textContent === '只读用户'`)
+	d.eval(`document.querySelector('#logout').click(); true`)
+	d.wait(`location.pathname === '/login' && !!document.querySelector('#login-form') && !document.querySelector('#tool')`)
+	d.call("Page.reload", map[string]any{})
+	d.submitLogin("admin", "test-admin")
+	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
 }
 
 func TestBrowserBatchConfiguration(t *testing.T) {
@@ -205,7 +235,7 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	// Same store and admin UI. Only this local browser uses an HTTP loopback entry point.
 	ui := httptest.NewServer(l.svc.AdminHandler())
 	defer ui.Close()
-	d := startBrowser(t, chrome, "test-admin")
+	d := startBrowser(t, chrome)
 	// All topology states come from the same store and real Agent sessions.
 	l.stop("node-b")
 	for i := 1; i <= 5; i++ {
@@ -217,6 +247,7 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	// the test runner's utmp, systemd and login sessions.
 	l.postStatus("node-b", `{"loggedInUsers":0,"services":[{"unit":"worker.service","active":"failed","sub":"failed"},{"unit":"ssh.service","active":"active","sub":"running"}]}`, 204)
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/"})
+	d.submitLogin("admin", "test-admin")
 	d.wait(`document.querySelector('#vertices .online[data-name="node-a"]') &&
 		document.querySelector('#vertices .offline[data-name="node-b"]') &&
 		document.querySelector('#vertices .pending[data-name="waiting-5"]') &&

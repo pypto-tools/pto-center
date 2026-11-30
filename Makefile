@@ -10,6 +10,7 @@ test:
 	$(GO) test ./...
 	python3 -B tests/test_pilot_adapters.py
 	node --check internal/center/app.js
+	node --check internal/center/login.js
 	node --check internal/center/topology.js
 	node --check internal/center/fleet-views.js
 	node --check internal/center/workflows.js

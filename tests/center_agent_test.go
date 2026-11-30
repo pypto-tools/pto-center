@@ -327,7 +327,7 @@ func TestListenerAndRouteIsolation(t *testing.T) {
 	if err = l.store.Enroll("node", invite, key); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/api/state", "/api/rollout", "/api/agent-versions", "/app.js", "/topology.js", "/fleet-views.js"} {
+	for _, path := range []string{"/", "/login", "/api/login", "/api/logout", "/api/state", "/api/rollout", "/api/agent-versions", "/login.js", "/app.js", "/topology.js", "/fleet-views.js"} {
 		req, err := http.NewRequest("GET", l.nodes.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)

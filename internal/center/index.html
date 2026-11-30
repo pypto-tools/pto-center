@@ -3,15 +3,27 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>PTO Center · 服务器工具管理</title>
+    <title>登录 · PTO Center</title>
     <link rel="stylesheet" href="/style.css">
-    <script defer src="/topology.js"></script>
-    <script defer src="/fleet-views.js"></script>
-    <script defer src="/workflows.js"></script>
-    <script defer src="/publishers.js"></script>
-    <script defer src="/app.js"></script>
+    <script defer src="/login.js"></script>
   </head>
   <body>
+    <main id="sign-in" class="sign-in">
+      <div class="sign-in-card">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>PTO <strong>Center</strong></span></div>
+        <h1>登录控制台</h1>
+        <form id="login-form" method="post" action="/api/login">
+          <label for="username">账号</label>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <p id="login-message" role="status" aria-live="polite"></p>
+          <button class="primary" type="submit">登录</button>
+        </form>
+        <noscript>请启用 JavaScript 以登录控制台。</noscript>
+      </div>
+    </main>
+    <template id="console-content">
     <a class="skip" href="#main">跳到主要内容</a>
     <header class="masthead">
       <div class="brand-row">
@@ -22,7 +34,7 @@
         <button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><span class="sidebar-icon" aria-hidden="true"></span></button>
       </div>
       <span id="page-name">Control Center</span>
-      <div class="session"><span id="updated">正在获取数据</span><button id="refresh" type="button">刷新</button><span id="role" hidden></span></div>
+      <div class="session"><span id="updated">正在获取数据</span><button id="refresh" type="button">刷新</button><span id="role" hidden></span><button id="logout" type="button">退出登录</button></div>
     </header>
     <aside class="rail" id="sidebar">
       <nav aria-label="管理页面">
@@ -107,7 +119,7 @@
         </div>
         <div class="panel" id="tool-publishers">
           <div class="panel-head"><h2>工具发布密钥</h2>
-            <div><a href="/tool-release.yml" download="publish-tool.yml">下载发布工作流</a>
+            <div><button type="button" id="download-workflow">下载发布工作流</button>
               <button type="button" id="new-publisher" class="admin" hidden>接入工具</button></div>
           </div>
           <p class="empty" id="publisher-empty">尚未登记工具公钥。接入工具后，可在这里验证它的 GitHub Release。</p>
@@ -191,5 +203,6 @@
       <div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" aria-label="关闭">关闭</button></div>
       <div id="dialog-body"></div>
     </dialog>
+    </template>
   </body>
 </html>

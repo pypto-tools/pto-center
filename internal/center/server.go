@@ -31,6 +31,9 @@ var page []byte
 //go:embed app.js
 var js []byte
 
+//go:embed login.js
+var loginJS []byte
+
 //go:embed topology.js
 var topologyJS []byte
 
@@ -128,37 +131,70 @@ func (s *Server) AdminHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		name, key, ok := r.BasicAuth()
-		admin := ok && name == "admin" && s.Admin != "" && equal(key, s.Admin)
-		viewer := ok && name == "viewer" && s.Viewer != "" && equal(key, s.Viewer)
+		if r.Method == "GET" {
+			switch r.URL.Path {
+			case "/", "/login":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write(page)
+				return
+			case "/style.css":
+				w.Header().Set("Content-Type", "text/css")
+				w.Write(css)
+				return
+			case "/login.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(loginJS)
+				return
+			case "/app.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(js)
+				return
+			case "/topology.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(topologyJS)
+				return
+			case "/fleet-views.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(fleetViewsJS)
+				return
+			case "/workflows.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(workflowsJS)
+				return
+			case "/publishers.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				w.Write(publishersJS)
+				return
+			}
+		}
+		if r.Method == http.MethodPost && !validWebPost(r) {
+			http.Error(w, "invalid request origin", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/login" {
+			s.login(w, r)
+			return
+		}
+		name, key, basic := r.BasicAuth()
+		token := webBearer(r)
+		if !basic || !s.validPassword(name, key) {
+			var err error
+			name, err = s.webRole(r.Context(), token)
+			if err != nil {
+				problem(w, http.StatusInternalServerError, errors.New("无法核对登录会话"))
+				return
+			}
+		}
+		admin, viewer := name == "admin", name == "viewer"
 		if !admin && !viewer {
-			w.Header().Set("WWW-Authenticate", `Basic realm="pto-center", charset="UTF-8"`)
-			http.Error(w, "authentication required", 401)
+			if r.Header.Get("X-PTO-Request") != "1" && token == "" {
+				w.Header().Set("WWW-Authenticate", `Basic realm="pto-center", charset="UTF-8"`)
+			}
+			problem(w, http.StatusUnauthorized, errors.New("请登录 PTO Center"))
 			return
 		}
 		if r.Method == "GET" {
 			switch r.URL.Path {
-			case "/":
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.Write(page)
-			case "/style.css":
-				w.Header().Set("Content-Type", "text/css")
-				w.Write(css)
-			case "/app.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				w.Write(js)
-			case "/topology.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				w.Write(topologyJS)
-			case "/fleet-views.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				w.Write(fleetViewsJS)
-			case "/workflows.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				w.Write(workflowsJS)
-			case "/publishers.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				w.Write(publishersJS)
 			case "/tool-release.yml":
 				w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 				w.Header().Set("Content-Disposition", `attachment; filename="publish-tool.yml"`)
@@ -278,17 +314,17 @@ func (s *Server) AdminHandler() http.Handler {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		// A non-simple header and an exact Origin check prevent cross-site form submissions.
-		origin := r.Header.Get("Origin")
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
-		}
-		if r.Header.Get("X-PTO-Request") != "1" || (origin != "" && origin != scheme+"://"+r.Host) {
-			http.Error(w, "invalid request origin", 403)
-			return
-		}
 		switch r.URL.Path {
+		case "/api/logout":
+			if token == "" {
+				problem(w, http.StatusBadRequest, errors.New("退出需要网页会话"))
+				return
+			}
+			if _, err := s.Store.db.ExecContext(r.Context(), "DELETE FROM web_sessions WHERE digest=?", s.sessionDigest(name, token)); err != nil {
+				problem(w, http.StatusInternalServerError, errors.New("退出登录失败"))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case "/api/tool-publisher", "/api/check-tool-release":
 			if !admin {
 				http.Error(w, "administrator required", 403)
