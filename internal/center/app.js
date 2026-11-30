@@ -70,7 +70,7 @@ const presence = {
   unknown: '无法判定'
 };
 let state, tool, action, chosen = new Set(), fields = [];
-let inventoryIndex = new Map();
+const inventoryByNode = new Map();
 let previewGeneration = 0, historyRequest = 0, historyEnd = 0, refreshRequest = 0;
 let historyCursors = [0], historyMore = false, historyNavigating = false;
 function table(target, head, rows) {
@@ -94,7 +94,7 @@ function table(target, head, rows) {
   }
 }
 function observation(name, id) {
-  return inventoryIndex.get(name + '/' + id);
+  return inventoryByNode.get(name)?.get(id);
 }
 function modal(title) {
   ++previewGeneration;
@@ -351,7 +351,11 @@ async function refresh() {
   for (const n of state.nodes) n.groups ??= n.group ? [n.group] : [];
   const groups = [...new Set(state.nodes.flatMap(n => n.groups.length ? n.groups : ['']))].sort();
   for (const filter of [mapGroups, hostGroups, targetGroups]) filter.update(groups);
-  inventoryIndex = new Map(state.inventory.map(o => [o.node + '/' + o.tool, o]));
+  inventoryByNode.clear();
+  for (const report of state.inventory) {
+    if (!inventoryByNode.has(report.node)) inventoryByNode.set(report.node, new Map());
+    inventoryByNode.get(report.node).set(report.tool, report);
+  }
   el('role').hidden = false;
   el('role').textContent = state.role === 'admin' ? '管理员' : '只读用户';
   el('updated').textContent = '刷新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});

@@ -338,6 +338,10 @@ body.canvas-view { grid-template-rows: var(--bar-height) minmax(0,1fr); height: 
 .receipt-fields dt { color: var(--secondary); }
 .receipt-fields dd { margin: 0; overflow-wrap: anywhere; }
 .service-list { list-style: none; margin: 0; padding: 0; }
+.machine-detail .managed-list { margin: -3px 0 9px; }
+.managed-list .service-state { max-width: 60%; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+#fleet .system-services { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 3px 0; font-size: 12px; }
+.system-services span { text-decoration: underline; text-underline-offset: 2px; }
 .service-row { padding: 3px 0; gap: 4px; font-size: 11px; line-height: 1.4; }
 .service-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .service-state { white-space: nowrap; color: #b7b9c1; }
