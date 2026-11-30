@@ -41,7 +41,8 @@ class Installation(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         for module, name, result in ((installer, "account", (os.geteuid(), os.getegid())),
-                                     (installer, "request", 204), (subprocess, "run", None)):
+                                     (installer, "request", 204), (installer, "verify_executor", None),
+                                     (subprocess, "run", None)):
             patcher = patch.object(module, name, return_value=result)
             setattr(self, name + "_mock", patcher.start())
             self.addCleanup(patcher.stop)
@@ -86,6 +87,22 @@ class Installation(unittest.TestCase):
         self.assertFalse(receipt.exists())
         self.request_mock.assert_called_once()
 
+    def test_socket_rebind_and_readiness_precede_recording_the_upgrade(self):
+        self.executor_assets()
+        self.install(invite=self.code)
+        manifest = self.base / "config/executor-installed.json"
+        old = manifest.read_bytes()
+        self.assets["pto-executor.socket"] = b"changed socket mode"
+        self.verify_executor_mock.side_effect = OSError("socket activation failed")
+        with self.assertRaisesRegex(OSError, "activation"):
+            self.install(add_executor=True)
+        self.assertEqual(manifest.read_bytes(), old)
+        self.verify_executor_mock.side_effect = None
+        self.install(add_executor=True)
+        self.assertNotEqual(manifest.read_bytes(), old)
+        rebind = ["systemctl", "restart", "pto-executor.socket"]
+        self.assertEqual([c.args[0] for c in self.run_mock.call_args_list].count(rebind), 2)
+
     def test_retry_reuses_persisted_credential_and_does_not_keep_invite(self):
         self.request_mock.side_effect = [403, OSError("connection interrupted"), 204]
         with self.assertRaisesRegex(ValueError, "Center 拒绝"):
@@ -94,7 +111,8 @@ class Installation(unittest.TestCase):
         with self.assertRaises(OSError):
             self.install(invite=self.code)
         self.install(invite=self.code)
-        self.install()
+        self.code.unlink()
+        self.install(invite=self.code)
         key = self.base / "state/credential"
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
         for call in self.request_mock.call_args_list:
@@ -173,6 +191,8 @@ class Packaging(unittest.TestCase):
             args = release, "https://node.example:18444", release / "ca.pem", out
             with self.assertRaisesRegex(ValueError, "公钥指纹"):
                 packager.build(*args)
+            trusted = hashlib.sha256((release / "release.pem").read_bytes()).hexdigest()
+            packager.build(*args[:3], release / "private.pyz", publisher_sha256=trusted)
             with patch.object(packager, "PUBLISHER", hashlib.sha256((release / "release.pem").read_bytes()).hexdigest()):
                 packager.build(*args)
                 with zipfile.ZipFile(out) as z:

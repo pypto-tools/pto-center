@@ -115,7 +115,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: p.ExecutorRunLimit + 30*time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+	server := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: p.ExecutorRunLimit + p.ExecutorRecoveryLimit + 30*time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	exited := make(chan error, 1)
@@ -125,7 +125,7 @@ func run() error {
 		return err
 	case <-stop.Done():
 		// On a base upgrade, let in-flight system operations record their receipt.
-		drain, done := context.WithTimeout(context.Background(), p.ExecutorRunLimit+45*time.Second)
+		drain, done := context.WithTimeout(context.Background(), p.ExecutorRunLimit+p.ExecutorRecoveryLimit+45*time.Second)
 		defer done()
 		return server.Shutdown(drain)
 	}

@@ -60,12 +60,15 @@ func TestAuthenticatedTaskReplayAndIndependentVerification(t *testing.T) {
 	pool.AddCert(center.Certificate())
 	root := t.TempDir()
 	var calls atomic.Int32
+	var disconnect context.CancelFunc
 	host := Host{Directory: filepath.Join(root, "services"), NativeUnits: map[string]string{"queue": "queue-worker.service"}, Systemctl: func(ctx context.Context, args ...string) error {
 		if !slices.Equal(args, []string{"restart", "queue-worker.service"}) {
 			t.Errorf("unexpected operation: %v", args)
 		}
 		calls.Add(1)
-		return nil
+		// The Agent connection is lost just after the privileged operation starts.
+		disconnect()
+		return ctx.Err()
 	}}
 	newServer := func() *Server {
 		s, err := New(task.Node, center.URL, &tls.Config{RootCAs: pool}, pub, filepath.Join(root, "journal"), host)
@@ -77,6 +80,10 @@ func TestAuthenticatedTaskReplayAndIndependentVerification(t *testing.T) {
 	s := newServer()
 	call := func(s *Server, hash, credential string) p.Result {
 		req := httptest.NewRequest("POST", "/tasks/"+task.ID, nil)
+		requestContext, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		disconnect = cancel
+		req = req.WithContext(requestContext)
 		req.Header.Set("Authorization", "Bearer "+credential)
 		req.Header.Set("X-PTO-Task-Digest", hash)
 		rec := httptest.NewRecorder()

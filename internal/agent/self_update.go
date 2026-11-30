@@ -26,6 +26,7 @@ func Version() string {
 
 func (a Agent) selfInventory() p.Inventory {
 	inv := p.AgentInventory(Version(), runtime.GOOS+"/"+runtime.GOARCH, a.managed)
+	inv.WorkerInstance = a.workerInstance
 	if st, err := os.Stat(a.ExecutorSocket); err == nil {
 		inv.Executor = st.Mode()&os.ModeSocket != 0
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -104,6 +105,7 @@ func failure(status string, err error) p.Result {
 }
 
 func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
+	deadline := time.Now().Add(p.ExecutorRunLimit)
 	select {
 	case s.operation <- struct{}{}:
 		defer func() { <-s.operation }()
@@ -172,24 +174,39 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 	if _, err = s.authorize(ctx, id, hash, key); err != nil {
 		return failure("failed", err)
 	}
+	if err = ctx.Err(); err != nil {
+		return failure("failed", err)
+	}
 	start, _ := json.Marshal(receipt{Hash: hash})
 	if err = f.Create(path, start, 0600); err != nil {
 		return failure("unknown", err)
 	}
+	// Once the intent is durable the executor owns the operation until its receipt is recorded.
+	operation, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	var result p.Result
 	if op == "native-maintenance" {
-		result = s.host.maintenance(ctx, s.journal, t, bundle.Release)
+		result = s.host.maintenance(operation, s.journal, t, bundle.Release)
 	} else {
-		result = s.host.apply(ctx, t, op, bundle.Release)
+		result = s.host.apply(operation, t, op, bundle.Release)
 	}
 	out, _ := json.Marshal(receipt{Hash: hash, Result: result})
 	if err = f.Replace(path, out, 0600); err != nil {
 		return failure("unknown", errors.New("系统操作回执未持久化，请核对本机"))
 	}
+	if op == "deploy" {
+		if err := pruneReleases(filepath.Join(s.host.Directory, t.Tool), s.journal); err != nil {
+			log.Printf("release cleanup for %s: %v", t.Tool, err)
+		}
+	}
 	return result
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/tasks/")
 	key, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	hash := r.Header.Get("X-PTO-Task-Digest")

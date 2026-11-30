@@ -298,6 +298,10 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		}
 	}
 	operations := w.operations()
+	scopes := make([]string, len(operations))
+	for i, op := range operations {
+		scopes[i] = s.grantScope(tools[op.step-1], op.action)
+	}
 	for _, node := range nodes {
 		var enrolled, busy bool
 		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE name=? AND credential<>''),
@@ -312,10 +316,10 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		if busy {
 			return "", fmt.Errorf("%w：%s 正在执行这个工作流", errWorkflowConflict, node)
 		}
-		for _, op := range operations {
+		for i, op := range operations {
 			tool := tools[op.step-1]
 			task := p.Task{Node: node, Tool: tool.Manifest.ID, Action: op.action}
-			if err := s.checkExecutorGrant(tx, tool, task); err != nil {
+			if err := checkExecutorScope(tx, scopes[i], task); err != nil {
 				var denied executorDenied
 				if errors.As(err, &denied) {
 					return "", workflowInputError(denied)

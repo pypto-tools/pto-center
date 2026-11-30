@@ -29,6 +29,10 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	if os.Geteuid() != 0 || !filepath.IsAbs(bin) {
 		t.Fatal("requires root and an absolute build directory in the disposable VM")
 	}
+	expectedVersion := os.Getenv("AGENT_VERSION")
+	if !p.Version.MatchString(expectedVersion) {
+		t.Fatal("set AGENT_VERSION to the version used by make build")
+	}
 	for _, path := range []string{"/home/pypto-tools/pto-agent", "/opt/pto-managed", "/var/lib/pto-executor", "/run/pto-executor.sock",
 		"/etc/systemd/system/pto-agent.service", "/etc/systemd/system/pto-executor.service", "/etc/systemd/system/pto-executor.socket", "/etc/systemd/system/pto-managed@.service"} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -77,7 +81,7 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	for name, data := range assets {
 		digests[name] = p.Hash(data)
 	}
-	assets["profile.json"], _ = json.Marshal(map[string]any{"version": "local-systemd-test", "center": l.nodes.URL, "sha256": digests})
+	assets["profile.json"], _ = json.Marshal(map[string]any{"version": expectedVersion, "center": l.nodes.URL, "sha256": digests})
 	dir := t.TempDir()
 	installer := filepath.Join(dir, "install.pyz")
 	file, err := os.Create(installer)
@@ -114,7 +118,7 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	l.until(func(s center.State) bool {
 		for _, o := range s.Inventory {
 			if o.Node == node && o.Tool == p.AgentTool {
-				return o.Executor
+				return o.Executor && o.Running == expectedVersion
 			}
 		}
 		return false

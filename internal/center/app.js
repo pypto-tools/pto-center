@@ -835,9 +835,17 @@ async function editExecutorGrants(selectedTool, selectedAction, operation) {
   const current = await api('executor-grants?' + new URLSearchParams({bundle, action}));
   if (!summary.isConnected || !el('dialog').open) return;
   const groups = groupEditor(root, current, true);
+  const editor = root.querySelector('fieldset');
   const save = button('保存授权', async () => {
-    await api('executor-grants', {bundle, action, expectedGroups: current, groups: groups()});
-    await finishDialog(save);
+    if (save.disabled) return;
+    const requested = groups();
+    editor.disabled = save.disabled = true;
+    try {
+      await api('executor-grants', {bundle, action, expectedGroups: current, groups: requested});
+      await finishDialog(save);
+    } finally {
+      editor.disabled = save.disabled = false;
+    }
   });
   root.append(save);
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -640,7 +641,13 @@ func (s *Server) NodeHandler() http.Handler {
 		}
 		node := r.Header.Get("X-PTO-Node")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || !s.Store.Auth(node, token) {
+		authenticated, err := s.Store.authenticate(node, token)
+		if err != nil {
+			log.Printf("authenticate node: %v", err)
+			http.Error(w, "无法核对节点身份", http.StatusInternalServerError)
+			return
+		}
+		if !ok || !authenticated {
 			http.Error(w, "invalid node credential", 403)
 			return
 		}
@@ -654,7 +661,7 @@ func (s *Server) NodeHandler() http.Handler {
 				problem(w, 400, err)
 				return
 			}
-			if err := s.Store.saveHostStatus(node, token, *status, r.Header.Get(p.AgentVersionHeader), r.Header.Get(p.ExecutorHeader)); err != nil {
+			if err := s.Store.saveHostStatus(node, token, *status, r.Header.Get(p.AgentVersionHeader), r.Header.Get(p.ExecutorHeader), r.Header.Get(p.WorkerInstanceHeader)); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					http.Error(w, "invalid node credential", 403)
 				} else {
@@ -672,7 +679,13 @@ func (s *Server) NodeHandler() http.Handler {
 		if id, ok := strings.CutPrefix(r.URL.Path, "/executor-tasks/"); ok && p.Digest.MatchString(id) {
 			task, err := s.Store.executorTask(node, token, id)
 			if err != nil {
-				http.Error(w, "当前节点没有已派发且已授权的管理员系统任务", http.StatusForbidden)
+				var denied executorDenied
+				if errors.Is(err, sql.ErrNoRows) || errors.As(err, &denied) {
+					http.Error(w, "当前节点没有已派发且已授权的管理员系统任务", http.StatusForbidden)
+				} else {
+					log.Printf("load executor task %s for %s: %v", id, node, err)
+					http.Error(w, "无法读取管理员系统任务", http.StatusInternalServerError)
+				}
 				return
 			}
 			respond(w, 200, task)

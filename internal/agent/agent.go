@@ -38,6 +38,7 @@ type Agent struct {
 	ExecutorSocket          string
 	managed                 bool
 	runningBundle           string
+	workerInstance          string
 }
 
 func (a Agent) credential() (string, error) {
@@ -94,6 +95,11 @@ func (a Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var instance [32]byte
+	if _, err := rand.Read(instance[:]); err != nil {
+		return err
+	}
+	a.workerInstance = hex.EncodeToString(instance[:])
 	if a.Timeout <= 0 {
 		a.Timeout = 5 * time.Minute
 	}
@@ -164,6 +170,7 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	h.Set("X-PTO-Node", a.Name)
 	inv := a.selfInventory()
 	h.Set(p.AgentVersionHeader, inv.Running)
+	h.Set(p.WorkerInstanceHeader, a.workerInstance)
 	h.Set(p.AgentPlatformHeader, inv.Platform)
 	if inv.Executor {
 		h.Set(p.ExecutorHeader, "1")
@@ -646,8 +653,8 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 		}
 	}
 	if t.Action == "apply-config" {
-		if t.RequireTargetVersion && (o.Installed != t.Version || o.Running != t.Version) {
-			return end("conflict", "本机安装版本或运行版本已偏离工作流目标")
+		if (t.RequireTargetVersion || t.RequiresExecutor) && (o.Installed != t.Version || o.Running != t.Version) {
+			return end("conflict", "本机安装版本或运行版本与配置目标不符")
 		}
 		if t.SchemaVersion != o.SchemaVersion || len(t.Values) == 0 {
 			return end("conflict", "配置版本不匹配")

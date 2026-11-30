@@ -23,6 +23,10 @@ func reportedAgent(h http.Header) (*p.Inventory, error) {
 		return nil, errors.New("invalid agent identity")
 	}
 	inv := p.AgentInventory(version, platform, managed == "1")
+	inv.WorkerInstance = h.Get(p.WorkerInstanceHeader)
+	if inv.WorkerInstance != "" && !p.Digest.MatchString(inv.WorkerInstance) {
+		return nil, errors.New("invalid agent worker instance")
+	}
 	inv.Executor = h.Get(p.ExecutorHeader) == "1"
 	return &inv, nil
 }

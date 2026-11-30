@@ -193,6 +193,8 @@ python3 scripts/package-agent-installer.py --release-dir dist/v0.3.0 \
   --out dist/pto-agent-install.pyz
 ```
 
+如站点使用自己的平台发布密钥，给生成器传入 `--publisher-sha256 <指纹>`。使用建站时留存的可信 `release.pem` 运行 `sha256sum release.pem` 可取得该指纹。生成器会用对应的公钥验证发行签名，并核对每份归档的摘要。
+
 #### 启用节点 root 执行器
 
 `pto-executor.service` 以 root（UID 0）运行，系统操作共用这一个执行器。它通过 `/run/pto-executor.sock` 接受本机 Agent 的请求，并向 Center 复核任务。网页上的分组授权适用于后续的每次部署。Agent、只读探测和工具适配器使用普通服务账号。[执行器服务单元](../deploy/pto-executor.service) · [套接字单元](../deploy/pto-executor.socket)

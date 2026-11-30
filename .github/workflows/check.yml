@@ -10,6 +10,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      AGENT_VERSION: v0.0.0-systemd-test
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -43,4 +45,4 @@ jobs:
           sudo chmod go-w /opt
           stat -c '%A %U:%G %n' /opt
           go test -c -o "$RUNNER_TEMP/pto-systemd.test" ./tests
-          sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v
+          sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" AGENT_VERSION="$AGENT_VERSION" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v

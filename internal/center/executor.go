@@ -37,8 +37,12 @@ func (s *Store) grantScope(tool p.Tool, id string) string {
 	if tool.Publisher != nil {
 		publisher = p.Hash(tool.Publisher.PublicKey)
 	}
+	input := a.Input
+	if input == nil {
+		input = p.ClosedInput()
+	}
 	raw, _ := json.Marshal([]any{tool.Manifest.ID, strings.ToLower(tool.Manifest.Source.Repository),
-		publisher, id, op, a.Input, config, configVersion})
+		publisher, id, op, input, config, configVersion})
 	return p.Hash(raw)
 }
 
@@ -47,7 +51,10 @@ type executorDenied string
 func (e executorDenied) Error() string { return string(e) }
 
 func (s *Store) checkExecutorGrant(tx *sql.Tx, tool p.Tool, t p.Task) error {
-	scope := s.grantScope(tool, t.Action)
+	return checkExecutorScope(tx, s.grantScope(tool, t.Action), t)
+}
+
+func checkExecutorScope(tx *sql.Tx, scope string, t p.Task) error {
 	if scope == "" {
 		return nil
 	}
@@ -173,7 +180,7 @@ func (s *Store) executorTask(node, key, id string) (p.ExecutorTask, error) {
 		return out, err
 	}
 	if tool.Manifest.SystemActions[out.Task.Action] == "" {
-		return out, errors.New("该任务没有系统操作")
+		return out, executorDenied("该任务没有系统操作")
 	}
 	if err = s.checkExecutorGrant(tx, tool, out.Task); err != nil {
 		return out, err

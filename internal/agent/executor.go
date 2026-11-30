@@ -19,7 +19,7 @@ func (a Agent) systemStep(ctx context.Context, t p.Task, key string) p.Result {
 		return (&net.Dialer{}).DialContext(ctx, "unix", a.ExecutorSocket)
 	}}
 	defer tr.CloseIdleConnections()
-	client := http.Client{Transport: tr, Timeout: p.ExecutorRunLimit + time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: tr, Timeout: p.ExecutorRunLimit + p.ExecutorRecoveryLimit + time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/tasks/"+t.ID, nil)
 	if err != nil {
 		return p.Result{Status: "failed", Summary: "系统任务 ID 无效"}

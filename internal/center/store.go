@@ -165,13 +165,21 @@ func queueProbes(tx *sql.Tx, node string) error {
 	return nil
 }
 func (s *Store) Auth(node, key string) bool {
+	ok, _ := s.authenticate(node, key)
+	return ok
+}
+func (s *Store) authenticate(node, key string) (bool, error) {
 	var hash string
 	if !p.Digest.MatchString(key) {
-		return false
+		return false, nil
 	}
-	return s.db.QueryRow("SELECT credential FROM nodes WHERE name=?", node).Scan(&hash) == nil && equal(hash, p.Hash([]byte(key)))
+	err := s.db.QueryRow("SELECT credential FROM nodes WHERE name=?", node).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && equal(hash, p.Hash([]byte(key))), err
 }
-func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, executor string) error {
+func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, executor, instance string) error {
 	raw, err := json.Marshal(status)
 	if err != nil {
 		return err
@@ -196,14 +204,15 @@ func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, e
 	if count == 0 {
 		return sql.ErrNoRows
 	}
-	if (executor == "0" || executor == "1") && version != "" {
+	if (executor == "0" || executor == "1") && version != "" && p.Digest.MatchString(instance) {
 		// A delayed sample from a replaced worker cannot change the capability
 		// advertised by the new worker's handshake.
 		available := executor == "1"
 		_, err = tx.Exec(`UPDATE inventory SET raw=CAST(json_set(CAST(raw AS TEXT),'$.executor',json(?)) AS BLOB)
 			WHERE node=? AND tool=? AND json_extract(CAST(raw AS TEXT),'$.runningVersion')=?
+			AND json_extract(CAST(raw AS TEXT),'$.workerInstance')=?
 			AND COALESCE(json_extract(CAST(raw AS TEXT),'$.executor'),0)<>?`,
-			strconv.FormatBool(available), node, p.AgentTool, version, available)
+			strconv.FormatBool(available), node, p.AgentTool, version, instance, available)
 		if err != nil {
 			return err
 		}
@@ -508,9 +517,10 @@ type Plan struct {
 }
 
 func newTask(node string, tool p.Tool, action string) p.Task {
+	requiresExecutor := tool.Manifest.SystemActions[action] != ""
 	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.Version,
 		Action: action, SchemaVersion: tool.Manifest.ConfigSchemaVersion, RepositorySigned: tool.Publisher != nil,
-		RequiresExecutor: tool.Manifest.SystemActions[action] != ""}
+		RequiresExecutor: requiresExecutor, RequireTargetVersion: action == "apply-config" && requiresExecutor}
 }
 func registeredTool(tx *sql.Tx, digest string) (p.Tool, error) {
 	var raw []byte
@@ -900,7 +910,7 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 					return t, err
 				}
 				if !current {
-					rejected = p.Result{Status: "conflict", Summary: "该主机的工具版本已偏离工作流目标"}
+					rejected = p.Result{Status: "conflict", Summary: "该主机的工具版本与配置目标不符"}
 				}
 			}
 			confirmed, err := dispatchBaseline(tx, &t)

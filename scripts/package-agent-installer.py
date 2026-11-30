@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 PUBLISHER = "b478b3f94184c63e488b806c57dc589a40b8c125e83c34b9d82df4bacd04dfc6"
 
 
-def build(release, center, ca_path, output, native_units=None):
+def build(release, center, ca_path, output, native_units=None, publisher_sha256=None):
     url = urlsplit(center)
     if (url.scheme != "https" or not url.hostname or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", url.netloc)
             or url.path not in ("", "/") or url.query or url.fragment or url.port == 0
@@ -34,7 +34,8 @@ def build(release, center, ca_path, output, native_units=None):
 
     # Verify the exact bytes used below, including when a release directory is being refreshed.
     pem = (release / "release.pem").read_bytes()
-    if hashlib.sha256(pem).hexdigest() != PUBLISHER:
+    expected = PUBLISHER if publisher_sha256 is None else publisher_sha256.lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or hashlib.sha256(pem).hexdigest() != expected:
         raise ValueError("平台发布公钥指纹不符")
     with tempfile.TemporaryDirectory() as verify:
         work = Path(verify)
@@ -108,13 +109,14 @@ def build(release, center, ca_path, output, native_units=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release-dir", type=Path, required=True, help="已下载的官方发行附件目录")
+    parser.add_argument("--release-dir", type=Path, required=True, help="已下载的发行附件目录")
     parser.add_argument("--center", required=True, help="Agent 使用的 HTTPS 节点地址")
     parser.add_argument("--ca", type=Path, required=True, help="签发中心 HTTPS 证书的公开 CA")
     parser.add_argument("--out", type=Path, required=True, help="新安装包路径")
     parser.add_argument("--native-units", type=Path, help="原生服务重启/重载的工具到 systemd 单元映射（JSON）")
+    parser.add_argument("--publisher-sha256", help="通过可信渠道获得的发布者公钥 PEM 的 SHA-256，默认为官方指纹")
     args = parser.parse_args()
     try:
-        build(args.release_dir, args.center, args.ca, args.out, args.native_units)
+        build(args.release_dir, args.center, args.ca, args.out, args.native_units, args.publisher_sha256)
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as err:
         parser.exit(1, f"打包失败：{err}\n")

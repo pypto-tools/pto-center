@@ -10,5 +10,6 @@ EnvironmentFile=/home/pypto-tools/pto-agent/config/agent.env
 ExecStart=/home/pypto-tools/pto-agent/app/pto-executor
 StateDirectory=pto-executor
 StateDirectoryMode=0700
-TimeoutStopSec=121min
+KillMode=mixed
+TimeoutStopSec=126min
 UMask=0022

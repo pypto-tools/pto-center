@@ -129,8 +129,9 @@ print(json.dumps({"status":"succeeded","data":data}))
 	grant("viewer", "install", tool, empty, groups, 403)
 	grant("admin", "probe", tool, empty, groups, 400)
 	selection := center.Selection{Bundle: tool.Digest, Nodes: nodes, Action: "install"}
-	if code := l.request("admin", "POST", "/api/preview", selection, nil); code == 200 {
-		t.Fatal("unapproved root task")
+	code, body := l.requestBody("admin", "POST", "/api/preview", selection)
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "所属分组尚未获准执行") {
+		t.Fatalf("unapproved root task: HTTP %d, %s", code, body)
 	}
 	grant("admin", "install", tool, empty, groups, 200)
 	grant("admin", "install", tool, empty, []string{"other"}, 409)
@@ -160,6 +161,10 @@ print(json.dumps({"status":"succeeded","data":data}))
 	}
 	grant("admin", "update", tool, empty, groups, 200)
 	next := register("v2")
+	l.run(next, "apply-config", nodes, p.Values{"workers": 4}, nil, "conflict")
+	if !strings.Contains(string(read(filepath.Join(home, "config.json"))), `"workers":3`) {
+		t.Fatal("mismatched release changed the installed program's configuration")
+	}
 	l.run(next, "update", nodes, nil, nil, "succeeded")
 	if string(read(filepath.Join(home, "current/program"))) != "signed v2" {
 		t.Fatal("incorrect active payload")
@@ -207,8 +212,17 @@ func TestBrowserNodeExecutorGrants(t *testing.T) {
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && document.querySelectorAll('#actions button').length >= 2`)
 	d.eval(`[...document.querySelectorAll('#actions button')].find(b=>b.textContent==='重启队列').click(); document.querySelector('#executor-grants').click(); true`)
 	d.wait(`document.querySelector('dialog').open && !!document.querySelector('.group-editor input[type=checkbox]')`)
+	d.eval(`const fetchGrants = window.fetch.bind(window); window.fetch = (path, options) => {
+		if (String(path).includes('executor-grants') && options?.method === 'POST' && !window.rejectGrantSave)
+			return new Promise((_, reject) => { window.rejectGrantSave = () => reject(Error('test retry')); });
+		return fetchGrants(path, options);
+	}; true`)
 	d.eval(`document.querySelector('.group-editor input[type=checkbox][value=""]').click(); document.querySelector('.group-entry input').value='CI';
 		[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='保存授权').click(); true`)
+	d.wait(`document.querySelector('.group-editor').disabled && [...document.querySelectorAll('dialog button')].find(b=>b.textContent==='保存授权').disabled`)
+	d.eval(`window.rejectGrantSave(); true`)
+	d.wait(`!document.querySelector('.group-editor').disabled && document.querySelector('.group-editor input[value="CI"]').checked`)
+	d.eval(`[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='保存授权').click(); true`)
 	d.wait(`!document.querySelector('dialog').open`)
 	var groups []string
 	if l.request("admin", "GET", "/api/executor-grants?bundle="+tool.Digest+"&action=custom.restart", nil, &groups) != 200 || !slices.Equal(groups, []string{"", "CI"}) {

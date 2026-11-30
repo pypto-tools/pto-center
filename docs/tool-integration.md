@@ -79,7 +79,9 @@ Agent 在 `probe` 判定工具尚未安装时会跳过自定义动作。如果�
 | `restart-native`、`reload-native` | 给已有服务声明激活或自定义动作，由主机管理员登记固定映射，例如 `{"caddy":"caddy.service"}`。 | 调用本机映射指定的现有 systemd 单元。[映射部署](running.md#启用节点-root-执行器) |
 | `native-maintenance` | 复杂的系统操作由主机管理员预置 root 管理的 `Type=oneshot` 模板 `pto-maint-<工具ID>-<动作ID>@.service`。 | 启动该模板以任务 ID 为名的实例。例如 `queue` 工具的 `custom.drain` 对应 `pto-maint-queue-custom.drain@.service`。 |
 
-原生维护单元可以从 `/var/lib/pto-executor/requests/%i/` 读取只读的 `task.json` 和已验签的 `payload`。其中 `%i` 是 systemd 实例的任务 ID。由本机预置实现处理输入、校验原生配置并实施操作。处理 `apply-config` 时在写锁内核对 `expected` 和工作流要求的目标版本。成功后执行器清理这些输入，结果无法确认时保留现场。
+执行器在切换程序前核对现有配置。受管单元启动后需在两秒观察期内保持活动，之后 Agent 再用工具自己的 `probe` 验收。节点保留当前版本、上一个可回退版本以及待核对任务涉及的版本。更早的版本可从 Center 的签名包重新部署。
+
+原生维护单元可以从 `/var/lib/pto-executor/requests/%i/` 读取只读的 `task.json` 和已验签的 `payload`。其中 `%i` 是 systemd 实例的任务 ID。由本机预置实现处理输入、校验原生配置并实施操作。处理 `apply-config` 时在写锁内核对 `expected` 和任务指定的目标版本。成功后执行器清理这些输入，结果无法确认时保留现场。
 
 对这些动作，适配器先以普通账号检查运行条件，通过后返回 `succeeded` 交给执行器。受管 `install` 的适配器只上报 `preflight`，Agent 在调用执行器时记录 `install`，随后在 `verify` 调用 `probe` 核对已安装版本和实际运行版本。示例从当前服务进程写出的启动记录核对 systemd 的 InvocationID，`read-config` 读回托管字段。[示例适配器](../examples/managed-service/adapter.py) · [示例服务程序](../examples/managed-service/service)
 

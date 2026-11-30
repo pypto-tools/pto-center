@@ -363,6 +363,7 @@ type Task struct {
 type Inventory struct {
 	Presence          string   `json:"presence"`
 	Executor          bool     `json:"executor,omitempty"`
+	WorkerInstance    string   `json:"workerInstance,omitempty"`
 	Platform          string   `json:"platform,omitempty"`
 	Installed         string   `json:"installedVersion,omitempty"`
 	Running           string   `json:"runningVersion,omitempty"`

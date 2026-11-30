@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	f "github.com/pypto-tools/pto-center/internal/localfiles"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
@@ -161,36 +162,52 @@ func stageRelease(dir string, t p.Task, payload []byte) error {
 
 // A release may add a schema or tighten an existing one. Validate the actual
 // configuration before switching the program, even when rolling back.
-func prepareServiceConfig(path string, schema p.Values) (bool, error) {
+func initialServiceConfig(path string, schema p.Values) ([]byte, error) {
 	if schema == nil {
-		return false, nil
+		return nil, nil
 	}
 	data, err := f.ReadLimit(path, p.MaxTaskBytes)
 	if err == nil {
 		var config p.Values
 		if json.Unmarshal(data, &config) != nil || config == nil {
-			return false, errors.New("现有配置应为 JSON 对象")
+			return nil, errors.New("现有配置应为 JSON 对象")
 		}
 		if err = p.Validate(schema, config); err != nil {
-			return false, fmt.Errorf("现有配置与目标版本不兼容：%w", err)
+			return nil, fmt.Errorf("现有配置与目标版本不兼容：%w", err)
 		}
-		return false, nil
+		return nil, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return nil, err
 	}
 	defaults := schema["default"]
 	if defaults == nil {
 		defaults = p.Values{}
 	}
 	if err = p.Validate(schema, defaults); err != nil {
-		return false, errors.New("首次部署需要符合 Schema 的默认配置")
+		return nil, errors.New("首次部署需要符合 Schema 的默认配置")
 	}
 	data, err = json.Marshal(defaults)
 	if err != nil || len(data) > p.MaxTaskBytes {
-		return false, errors.New("默认配置过大或无法编码")
+		return nil, errors.New("默认配置过大或无法编码")
 	}
-	return true, f.Create(path, data, 0644)
+	return data, nil
+}
+
+// The managed template waits three seconds before an automatic restart. An exit
+// during this two-second startup window therefore cannot be hidden by a restart.
+func (h Host) verifyStartup(ctx context.Context, unit string) error {
+	if err := h.Systemctl(ctx, "is-active", "--quiet", unit); err != nil {
+		return err
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return h.Systemctl(ctx, "is-active", "--quiet", unit)
+	}
 }
 
 func (h Host) deploy(ctx context.Context, dir, unit, old string, t p.Task, r p.Release) p.Result {
@@ -200,13 +217,21 @@ func (h Host) deploy(ctx context.Context, dir, unit, old string, t p.Task, r p.R
 	if t.Action != "install" && old == "" {
 		return failure("conflict", errors.New("缺少可供切换的已有安装"))
 	}
+	configPath := filepath.Join(dir, "config.json")
+	initial, err := initialServiceConfig(configPath, r.Schema)
+	if err != nil {
+		return failure("failed", err)
+	}
+	if err := recordReleasePin(dir, t, old); err != nil {
+		return failure("failed", err)
+	}
 	if err := stageRelease(dir, t, r.Payload); err != nil {
 		return failure("failed", err)
 	}
-	configPath := filepath.Join(dir, "config.json")
-	created, err := prepareServiceConfig(configPath, r.Schema)
-	if err != nil {
-		return failure("failed", err)
+	if initial != nil {
+		if err := f.Create(configPath, initial, 0644); err != nil {
+			return failure("failed", err)
+		}
 	}
 	if err := switchRelease(dir, "releases/"+t.Bundle); err != nil {
 		return failure("unknown", err)
@@ -217,33 +242,40 @@ func (h Host) deploy(ctx context.Context, dir, unit, old string, t p.Task, r p.R
 		err = h.Systemctl(ctx, "restart", unit)
 	}
 	if err == nil {
-		err = h.Systemctl(ctx, "is-active", "--quiet", unit)
+		err = h.verifyStartup(ctx, unit)
 	}
 	if err != nil {
 		// The previous immutable image stays on disk until we can recover it.
+		recovery, cancel := context.WithTimeout(context.Background(), p.ExecutorRecoveryLimit)
+		defer cancel()
 		var restore error
 		if old == "" {
-			restore = h.Systemctl(ctx, "disable", "--now", unit)
+			restore = h.Systemctl(recovery, "disable", "--now", unit)
 		}
 		if restore == nil {
 			restore = switchRelease(dir, old)
 		}
-		if restore == nil && created {
+		if restore == nil && initial != nil {
 			restore = os.Remove(configPath)
 			if restore == nil {
 				restore = f.SyncDir(dir)
 			}
 		}
 		if restore == nil && old != "" {
-			restore = h.Systemctl(ctx, "restart", unit)
+			restore = h.Systemctl(recovery, "restart", unit)
 			if restore == nil {
-				restore = h.Systemctl(ctx, "is-active", "--quiet", unit)
+				restore = h.verifyStartup(recovery, unit)
 			}
 		}
 		if restore != nil {
 			return failure("unknown", fmt.Errorf("启动失败，恢复状态待核对：%v；%w", err, restore))
 		}
 		return failure("failed", fmt.Errorf("启动失败，已恢复先前安装状态：%w", err))
+	}
+	if old != "" && old != "releases/"+t.Bundle {
+		if err := f.Replace(filepath.Join(dir, "previous"), []byte(strings.TrimPrefix(old, "releases/")), 0600); err != nil {
+			return failure("unknown", err)
+		}
 	}
 	return p.Result{Status: "succeeded", Summary: "已部署签名程序并启动 " + unit}
 }
@@ -258,11 +290,9 @@ func (h Host) configure(ctx context.Context, dir, unit string, t p.Task, r p.Rel
 	if json.Unmarshal(old, &values) != nil || values == nil {
 		return failure("failed", errors.New("现有配置应为 JSON 对象"))
 	}
-	if t.RequireTargetVersion {
-		version, err := f.ReadLimit(filepath.Join(dir, "current/version"), 128)
-		if err != nil || string(version) != t.Version+"\n" {
-			return failure("conflict", errors.New("已安装版本已变化"))
-		}
+	version, err := f.ReadLimit(filepath.Join(dir, "current/version"), 128)
+	if err != nil || string(version) != t.Version+"\n" {
+		return failure("conflict", errors.New("已安装版本已变化"))
 	}
 	for field, value := range t.Values {
 		before, found := values[field]
@@ -283,10 +313,12 @@ func (h Host) configure(ctx context.Context, dir, unit string, t p.Task, r p.Rel
 		return failure("unknown", err)
 	}
 	if err = h.Systemctl(ctx, "restart", unit); err != nil {
+		recovery, cancel := context.WithTimeout(context.Background(), p.ExecutorRecoveryLimit)
+		defer cancel()
 		if restore := f.Replace(path, old, 0644); restore != nil {
 			return failure("unknown", restore)
 		}
-		if restore := h.Systemctl(ctx, "restart", unit); restore != nil {
+		if restore := h.Systemctl(recovery, "restart", unit); restore != nil {
 			return failure("unknown", restore)
 		}
 		return failure("failed", fmt.Errorf("应用失败，已恢复原配置：%w", err))

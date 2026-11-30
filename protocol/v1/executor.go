@@ -6,9 +6,11 @@ import (
 )
 
 const ExecutorHeader = "X-PTO-System-Executor"
+const WorkerInstanceHeader = "X-PTO-Worker-Instance"
 
 // Allow the same time as an ordinary installation for package-manager work.
 const ExecutorRunLimit = 2 * time.Hour
+const ExecutorRecoveryLimit = 5 * time.Minute
 
 // ExecutorTask is delivered directly to the local executor by the authenticated
 // Center. A release can declare an operation but cannot grant permission for it.

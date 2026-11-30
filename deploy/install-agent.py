@@ -12,6 +12,7 @@ import pwd
 import re
 import secrets
 import shutil
+import socket
 import ssl
 import stat
 import subprocess
@@ -55,6 +56,21 @@ def read_invite(path):
     if not TOKEN.fullmatch(value):
         raise ValueError("注册码应为 Center 为该节点生成的 64 位小写十六进制字符串")
     return value.decode("ascii")
+
+
+def verify_executor():
+    conn = http.client.HTTPConnection("localhost", timeout=15)
+    try:
+        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.sock.settimeout(conn.timeout)
+        conn.sock.connect("/run/pto-executor.sock")
+        conn.request("GET", "/ready")
+        if conn.getresponse().status != 204:
+            raise ValueError("执行器未通过启动检查，请查看 pto-executor.service 日志")
+    except (OSError, http.client.HTTPException) as err:
+        raise ValueError(f"执行器启动检查失败，请查看 pto-executor.service 日志：{err}") from err
+    finally:
+        conn.close()
 
 
 def directory(path, uid=None, gid=None, mode=0o755):
@@ -229,7 +245,7 @@ def provision(profile, assets, arch, node, invite_file, tls, add_executor):
     if old_invite.is_symlink() or (old_invite.exists() and not old_invite.is_file()):
         raise ValueError(f"已有注册码路径应为常规文件：{old_invite}")
     invite = None
-    if not add_executor and (invite_file or not receipt.exists()):
+    if not add_executor and not receipt.exists():
         invite = read_invite(invite_file or (old_invite if old_invite.is_file() else None))
     # Until /enroll accepts the pair, keep a recoverable key for this specific
     # Center and name. A typo must not bind the machine to the wrong node.
@@ -263,11 +279,14 @@ def provision(profile, assets, arch, node, invite_file, tls, add_executor):
         pending.unlink()
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     if has_executor:
-        subprocess.run(["systemctl", "enable", "--now", "pto-executor.socket"], check=True)
-        subprocess.run(["systemctl", "is-active", "--quiet", "pto-executor.socket"], check=True)
         installed = {path.name: hashlib.sha256(data).hexdigest() for path, (data, _) in executor_files.items()}
+        subprocess.run(["systemctl", "enable", "--now", "pto-executor.socket"], check=True)
+        if previous and previous.get("pto-executor.socket") != installed["pto-executor.socket"]:
+            subprocess.run(["systemctl", "restart", "pto-executor.socket"], check=True)
+        subprocess.run(["systemctl", "is-active", "--quiet", "pto-executor.socket"], check=True)
         if previous and installed != previous:
             subprocess.run(["systemctl", "try-restart", "pto-executor.service"], check=True)
+        verify_executor()
         if installed != previous:
             replace_file(manifest, json.dumps(installed, sort_keys=True).encode(), 0o600)
     if add_executor:
