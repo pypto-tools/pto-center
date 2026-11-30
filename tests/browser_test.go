@@ -217,6 +217,106 @@ func TestBrowserWebLogin(t *testing.T) {
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
 }
 
+func TestBrowserTransientNotifications(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test notification lifetimes")
+	}
+	l := newLab(t)
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.wait(`typeof webSession !== 'undefined'`)
+	// Keep real browser timer replacement/cancellation, but run the two notice
+	// lifetimes faster and drive the background poll on demand.
+	d.eval(`const nativeTimeout = window.setTimeout.bind(window), nativeInterval = window.setInterval.bind(window);
+		window.setTimeout = (fn, ms, ...args) => {
+		  if (ms === 5000 || ms === 12000) {
+		    window.lastTimer = {ms, fn};
+		    return nativeTimeout(fn, ms / 6, ...args);
+		  }
+		  return nativeTimeout(fn, ms, ...args);
+		};
+		window.setInterval = (fn, ms, ...args) => {
+		  if (ms === 8000) { window.poll = fn; return 0; }
+		  return nativeInterval(fn, ms, ...args);
+		};
+		window.q = selector => document.querySelector(selector); true`)
+	d.submitLogin("admin", "incorrect")
+	d.wait(`q('#login-message').textContent.includes('账号或密码错误') && lastTimer.ms === 12000`)
+	d.wait(`q('#login-message:empty') !== null`)
+	d.submitLogin("admin", "test-admin")
+	d.wait(`q('#role')?.textContent === '管理员' && typeof poll === 'function'`)
+
+	d.eval(`const realFetch = window.fetch.bind(window);
+		let delaySync = false, failState = false, failures = 0;
+		let delayRepository = false, finishRepository;
+		let holdNextState = false, finishOldState;
+		window.fetch = async (path, init) => {
+		  if (path === '/api/state' && holdNextState) {
+		    holdNextState = false;
+		    const response = await realFetch(path, init);
+		    await new Promise(resolve => { finishOldState = resolve; });
+		    return response;
+		  }
+		  if (path === '/api/state' && failState) { failures++; throw Error('刷新失败'); }
+		  if (path === '/api/sync' && delayRepository)
+		    await new Promise(resolve => { finishRepository = resolve; });
+		  if (path !== '/api/platform-sync') return realFetch(path, init);
+		  if (delaySync) await new Promise(resolve => {window.finishSync = resolve;});
+		  return Response.json(['pto-center', 'pto-agent'].map(id => ({manifest: {id}, version: 'v0.2.2'})));
+		};
+		q('#platform-sync').click(); true`)
+	d.wait(`q('#notice').textContent.includes('已登记 pto-center v0.2.2、pto-agent v0.2.2') && lastTimer.ms === 5000`)
+	d.wait(`q('#notice:empty') !== null`)
+	d.eval(`q('#register').click();
+		const submitImport = [...document.querySelectorAll('#dialog-body button')].find(b => b.textContent === '从 GitHub 导入');
+		const importInputs = [...document.querySelectorAll('#dialog-body input:not([type=file])')];
+		submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('owner/repository') && lastTimer.ms === 12000 && !!q('#notice:empty')`)
+	d.eval(`const oldTimer = lastTimer.fn; importInputs[0].value = 'org/tool';
+		importInputs[0].dispatchEvent(new Event('input', {bubbles:true})); submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('40 位') && !q('#dialog-body [role=alert]')`)
+	d.eval(`oldTimer(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('40 位')`)
+	d.wait(`q('#dialog').open && !!q('#dialog-notice:empty')`)
+	d.eval(`importInputs[1].value = 'a'.repeat(40); submitImport.click(); true`)
+	d.wait(`q('#dialog-notice').textContent.includes('相对路径')`)
+	d.eval(`q('#dialog-notice [aria-label="关闭提示"]').click(); true`)
+	d.wait(`q('#dialog').open && !!q('#dialog-notice:empty') && !!q('#notice:empty')`)
+
+	d.eval(`q('#close').click(); failState = true; q('#sync').click(); true`)
+	d.wait(`q('#dialog').open && q('#dialog-title').textContent === '仓库同步结果' &&
+		q('#dialog-notice').textContent.includes('刷新失败') && !!q('#notice:empty')`)
+	d.eval(`q('#close').click(); failState = false; failures = 0; delayRepository = true;
+		let syncDone = false; q('#sync').onclick().then(() => { syncDone = true; }); true`)
+	d.wait(`typeof finishRepository === 'function'`)
+	d.eval(`q('#register').click(); const replacement = q('#dialog-body input'); finishRepository(); true`)
+	d.wait(`syncDone && q('#dialog').open && replacement.isConnected && !!q('#dialog-notice:empty')`)
+
+	d.eval(`q('#close').click(); delaySync = true; finishRepository = undefined; syncDone = false;
+		Promise.all([q('#platform-sync').onclick(), q('#sync').onclick()]).then(() => { syncDone = true; });
+		location.hash = 'hosts'; true`)
+	d.wait(`!q('#hosts').hidden && typeof finishSync === 'function' && typeof finishRepository === 'function'`)
+	d.eval(`finishSync(); finishRepository(); true`)
+	d.wait(`syncDone && !q('#platform-sync').disabled && !q('#dialog').open && !!q('#notice:empty')`)
+	d.eval(`failState = true; poll(); true`)
+	d.wait(`q('#notice').textContent.includes('刷新失败')`)
+	d.eval(`q('#notice button').click(); window.firstPollTimer = lastTimer; poll(); true`)
+	d.wait(`failures === 2 && lastTimer === firstPollTimer && !!q('#notice:empty')`)
+	// A superseded successful response and a failed manual refresh do not count as recovery.
+	d.eval(`holdNextState = true; let oldRefreshDone = false;
+		q('#refresh').onclick().then(() => { oldRefreshDone = true; }); true`)
+	d.wait(`typeof finishOldState === 'function'`)
+	d.eval(`q('#refresh').onclick().then(() => { q('#notice button').click(); finishOldState(); }); true`)
+	d.wait(`oldRefreshDone && failures === 3 && !!q('#notice:empty')`)
+	d.eval(`const manualErrorTimer = lastTimer; poll(); true`)
+	d.wait(`failures === 4 && lastTimer === manualErrorTimer && !!q('#notice:empty')`)
+	d.eval(`failState = false; q('#refresh').onclick().then(() => { failState = true; poll(); }); true`)
+	d.wait(`failures === 5 && q('#notice').textContent.includes('刷新失败') && lastTimer !== manualErrorTimer`)
+}
+
 func TestBrowserManagedServiceInventory(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
 	if chrome == "" {
@@ -254,6 +354,58 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 		names('dialog .managed-list') === 'app-a,app-b,app-c,pto-agent'`)
 }
 
+func checkTopologyLinks(d *devTools) {
+	d.t.Helper()
+	d.eval(`window.sampleLink = async status => {
+		document.querySelector('[data-status="' + status + '"]').click();
+		const canvas = document.querySelector('#connections'), ctx = canvas.getContext('2d');
+		const hex = getComputedStyle(canvas).getPropertyValue('--link-' + status).trim();
+		const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+		const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+		const hasColor = p => pixels[p + 3] > 100 && rgb.every((v, i) => Math.abs(v - pixels[p + i]) < 4);
+		let colored = false;
+		for (let p = 0; p < pixels.length; p += 4) { if (hasColor(p)) { colored = true; break; } }
+		let cross = false;
+		if (status === 'pending') {
+		  const node = document.querySelector('.vertex.pending'), box = node.getBoundingClientRect();
+		  const core = document.querySelector('.vertex.core').getBoundingClientRect(), map = canvas.getBoundingClientRect();
+		  const scale = box.width / node.offsetWidth, ratio = canvas.width / map.width;
+		  const x = (box.right <= core.left ? box.right + 9 * scale : box.left - 9 * scale) - map.left;
+		  const header = node.querySelector('.node-toggle').getBoundingClientRect(), y = header.top + header.height / 2 - map.top;
+		  cross = [-3, 3].every(dx => [-3, 3].every(dy =>
+		    hasColor(4 * (Math.floor((y + dy * scale) * ratio) * canvas.width + Math.floor((x + dx * scale) * ratio)))));
+		}
+		const first = canvas.toDataURL();
+		await new Promise(resolve => setTimeout(resolve, 155));
+		return {colored, cross, moving: first !== canvas.toDataURL()};
+	}; true`)
+	check := func(status string, moving bool) {
+		d.t.Helper()
+		result := d.call("Runtime.evaluate", map[string]any{
+			"expression": fmt.Sprintf("sampleLink(%q)", status), "awaitPromise": true, "returnByValue": true,
+		})
+		var sample struct {
+			Result struct {
+				Value struct{ Colored, Cross, Moving bool }
+			}
+		}
+		if err := json.Unmarshal(result, &sample); err != nil || !sample.Result.Value.Colored ||
+			sample.Result.Value.Moving != moving || sample.Result.Value.Cross != (status == "pending") {
+			d.t.Fatalf("unexpected %s connection (moving=%v): %s", status, moving, result)
+		}
+	}
+	check("online", true)
+	check("offline", false)
+	check("pending", false)
+	d.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": false})
+	check("pending", false)
+	d.call("Emulation.clearDeviceMetricsOverride", map[string]any{})
+	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}})
+	check("online", false)
+	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []any{}})
+	d.eval(`document.querySelector('[data-status=all]').click(); true`)
+}
+
 func TestBrowserBatchConfiguration(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
 	if chrome == "" {
@@ -289,6 +441,7 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 		document.querySelector('#vertices .offline[data-name="node-b"]') &&
 		document.querySelector('#vertices .pending[data-name="waiting-5"]') &&
 		document.querySelector('#map').getBoundingClientRect().bottom === innerHeight`)
+	checkTopologyLinks(&d)
 	d.eval(`document.querySelector('[data-name="node-b"] .node-toggle').click(); true`)
 	d.wait(`document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('0 人') &&
 		document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('离线快照') &&
@@ -474,8 +627,9 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.eval("document.querySelector('#preview').click();true")
 	d.wait(`document.querySelector('dialog').open && document.querySelector('#dialog-body').innerText.includes('node-a') && !document.querySelector('#dialog-body').innerText.includes('node-b')`)
 	// Exercise the navigation controls with deterministic multi-page HTTP responses.
-	d.eval(`document.querySelector('#close').click(); location.hash='history';
-	Object.defineProperty(document,'hidden',{configurable:true,value:true});
+	d.eval(`document.querySelector('#close').click(); location.hash='history'; true`)
+	d.wait(`!document.querySelector('#history').hidden`)
+	d.eval(`Object.defineProperty(document,'hidden',{configurable:true,value:true});
 	const historyRow=state.tasks[0];
 	const testPage=(seq)=>({tasks:[{...historyRow,seq,node:'history-'+seq}],moreTasks:true});
 	Object.assign(state,testPage(301)); renderHistory();

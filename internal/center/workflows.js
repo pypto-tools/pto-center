@@ -139,7 +139,7 @@ function createWorkflowPage() {
     el('wf-older').disabled = !catalog.more;
     await loadRun();
   }
-  async function start() {
+  async function start(report) {
     if (el('wf-start').disabled) return;
     const input = {workflow: template.id, revision: template.revision, nodes: [...selected].sort()};
     const key = JSON.stringify(input);
@@ -154,7 +154,7 @@ function createWorkflowPage() {
       const run = await api('workflow-run', {...input, requestId: pendingStart.id});
       pendingStart = null;
       selected.clear();
-      notice('已向 ' + input.nodes.length + ' 台主机下发工作流，可在运行记录中查看进度。');
+      report('已向 ' + input.nodes.length + ' 台主机下发工作流，可在运行记录中查看进度。');
       await refresh([0], input.workflow, run.id);
     } finally {
       starting = false;
@@ -184,9 +184,6 @@ function createWorkflowPage() {
     const save = make('button', '保存模板');
     save.type = 'submit';
     save.className = 'primary';
-    const error = make('p');
-    error.className = 'wf-error';
-    error.setAttribute('role', 'alert');
     const add = button('添加步骤', () => {
       const used = new Set(steps.map(s => s.release.manifest.id));
       const next = releases.find(t => !used.has(t.manifest.id)) || releases[0];
@@ -265,14 +262,14 @@ function createWorkflowPage() {
     }
     for (const s of existing?.steps || [{bundle: releases[0].digest}]) steps.push(editorStep(s.bundle, s.config || {}));
     draw();
-    form.append(label, name, make('h3', '安装顺序'), list, add, error, save);
+    form.append(label, name, make('h3', '安装顺序'), list, add, save);
     body.append(form);
     name.focus();
     form.onsubmit = async event => {
       event.preventDefault();
       if (save.disabled) return;
       save.disabled = true;
-      error.textContent = '';
+      const report = notifier();
       try {
         const saved = await api('workflows', {
           id: existing?.id, revision: existing?.revision, name: name.value.trim(),
@@ -281,12 +278,12 @@ function createWorkflowPage() {
             catch(e) { throw Error('第 ' + (i + 1) + ' 步 ' + s.release.manifest.id + '，' + e.message); }
           })
         });
-        if (form.isConnected && el('dialog').open) el('dialog').close();
-        await refresh(cursors, saved.id);
-        notice('已保存「' + saved.name + '」修订 ' + saved.revision);
+        await finishDialog(form, async confirm => {
+          await refresh(cursors, saved.id);
+          confirm('已保存「' + saved.name + '」修订 ' + saved.revision);
+        });
       } catch (e) {
-        error.textContent = e.message;
-        notice(e.message);
+        report(e.message, 'error');
       } finally {
         save.disabled = !steps.length;
       }

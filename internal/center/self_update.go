@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/pypto-tools/pto-center/internal/buildversion"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
@@ -36,12 +37,36 @@ func readCenterChange(row *sql.Row) (*centerChange, error) {
 	return &change, err
 }
 
+type centerRelease struct {
+	p.Tool
+	Action string `json:"action"`
+}
+
 type centerUpdateInfo struct {
-	Running  string        `json:"running"`
-	Platform string        `json:"platform"`
-	Managed  bool          `json:"managed"`
-	Releases []p.Tool      `json:"releases"`
-	Last     *centerChange `json:"last,omitempty"`
+	Running  string          `json:"running"`
+	Platform string          `json:"platform"`
+	Managed  bool            `json:"managed"`
+	Releases []centerRelease `json:"releases"`
+	Last     *centerChange   `json:"last,omitempty"`
+}
+
+func centerReleaseAction(running, target string) string {
+	if running == target {
+		return ""
+	}
+	current, currentErr := semver.NewVersion(running)
+	next, nextErr := semver.NewVersion(target)
+	if currentErr != nil || nextErr != nil {
+		return "switch" // Custom build labels have no defined version order.
+	}
+	switch next.Compare(current) {
+	case 1:
+		return "update"
+	case -1:
+		return "rollback"
+	default:
+		return ""
+	}
 }
 
 func (s *Server) centerUpdateInfo() (centerUpdateInfo, error) {
@@ -50,15 +75,20 @@ func (s *Server) centerUpdateInfo() (centerUpdateInfo, error) {
 	if err != nil {
 		return out, err
 	}
-	out.Releases, err = decodeRows[p.Tool](rows)
-	if err == nil {
-		out.Last, err = readCenterChange(s.Store.db.QueryRow("SELECT " + centerFields + " FROM center_changes ORDER BY seq DESC LIMIT 1"))
+	out.Releases, err = decodeRows[centerRelease](rows)
+	if err != nil {
+		return out, err
 	}
+	for i := range out.Releases {
+		release := &out.Releases[i]
+		release.Action = centerReleaseAction(out.Running, release.Version)
+	}
+	out.Last, err = readCenterChange(s.Store.db.QueryRow("SELECT " + centerFields + " FROM center_changes ORDER BY seq DESC LIMIT 1"))
 	return out, err
 }
 
 func (s *Store) queueCenterChange(in centerChangeRequest, running string) (*centerChange, error) {
-	if !p.Digest.MatchString(in.ID) || !p.Digest.MatchString(in.Bundle) || !p.Version.MatchString(in.Expected) || (in.Action != "update" && in.Action != "rollback") {
+	if !p.Digest.MatchString(in.ID) || !p.Digest.MatchString(in.Bundle) || !p.Version.MatchString(in.Expected) || (in.Action != "update" && in.Action != "rollback" && in.Action != "switch") {
 		return nil, errors.New("无效的中心版本切换请求")
 	}
 	tx, err := s.db.Begin()
@@ -83,8 +113,18 @@ func (s *Store) queueCenterChange(in centerChangeRequest, running string) (*cent
 	if tool.Manifest.ID != p.CenterTool || !slices.Contains(tool.Platforms, runtime.GOOS+"/"+runtime.GOARCH) {
 		return nil, errors.New("需要包含本机架构的中心签名包")
 	}
-	if in.Expected != running || tool.Version == running {
-		return nil, errors.New("当前运行版本已改变或已满足，请刷新")
+	if in.Expected != running {
+		return nil, errors.New("当前运行版本已改变，请刷新")
+	}
+	direction := centerReleaseAction(running, tool.Version)
+	// Older clients supply an explicit update or rollback for unordered custom builds.
+	switch {
+	case direction == "":
+		return nil, errors.New("所选版本与当前运行版本相同")
+	case direction == "update" && in.Action != direction:
+		return nil, errors.New("所选版本高于当前运行版本，请使用「更新中心」")
+	case direction == "rollback" && in.Action != direction:
+		return nil, errors.New("所选版本低于当前运行版本，请使用「回退到所选版本」")
 	}
 	var busy bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM center_changes WHERE state IN ('queued','running'))").Scan(&busy); err != nil {

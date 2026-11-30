@@ -3,6 +3,7 @@ package tests_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -228,6 +229,16 @@ func init() {
 	if status, _ := request("viewer", "POST", "center-update", first); status != 403 {
 		t.Fatal("viewer allowed to update", status)
 	}
+	reject := func(action, from, to, reason string) {
+		t.Helper()
+		status, b := request("admin", "POST", "center-update", change(action, from, to))
+		if status != http.StatusConflict || !strings.Contains(string(b), reason) {
+			t.Fatalf("%s %s → %s: %d %s", action, from, to, status, b)
+		}
+	}
+	reject("rollback", "v1", "v2", "高于")
+	reject("switch", "v1", "v2", "高于")
+	reject("update", "v1", "v1", "相同")
 	if chrome := os.Getenv("PTO_CHROME"); chrome != "" {
 		d := startBrowser(t, chrome)
 		d.call("Page.navigate", map[string]any{"url": "http://" + addr + "/#tools"})
@@ -241,18 +252,31 @@ window.fetch = async (path, options) => {
   if (path === '/api/center-update' && response.status === 202) accepted = true;
   return response;
 }; true`)
-		d.eval(`const sel=document.querySelector('#center-target'); sel.selectedIndex=[...sel.options].findIndex(o=>o.text==='v2'); sel.dispatchEvent(new Event('change')); document.querySelector('#center-upgrade').click(); true`)
+		selectVersion := func(version string, canUpdate, canRollback bool) {
+			t.Helper()
+			d.eval(fmt.Sprintf(`{ const sel = document.querySelector('#center-target');
+			  sel.selectedIndex = [...sel.options].findIndex(o => o.text === %q);
+			  sel.dispatchEvent(new Event('change')); } true`, version))
+			d.wait(fmt.Sprintf(`document.querySelector('#center-upgrade').disabled === %t &&
+			  document.querySelector('#center-rollback').disabled === %t`, !canUpdate, !canRollback))
+		}
+		selectVersion("v1", false, false)
+		selectVersion("v2", true, false)
+		d.eval(`document.querySelector('#center-upgrade').click(); true`)
 		d.wait(`document.querySelector('#notice').textContent.includes('已受理') && document.querySelector('#center-result').textContent.includes('等待中心机执行器') && document.querySelector('#center-upgrade').disabled && document.querySelector('#center-rollback').disabled`)
 		d.eval(`window.fetch = window.realFetch; true`)
 		wait("v2", "succeeded", "v2")
 		d.call("Page.reload", map[string]any{})
 		d.wait(`document.querySelector('#center-running')?.textContent.includes('v2') && document.querySelector('#center-result').textContent.includes('已核实')`)
+		selectVersion("v1", false, true)
 	} else {
 		if status, b := request("admin", "POST", "center-update", first); status != 202 {
 			t.Fatal(status, string(b))
 		}
 		wait("v2", "succeeded", "v2")
 	}
+	reject("update", "v2", "v1", "低于")
+	reject("switch", "v2", "v1", "低于")
 	stop()
 	start("v2", true)
 	wait("v2", "succeeded", "v2") // Reopens the signed image from the original bootstrap.

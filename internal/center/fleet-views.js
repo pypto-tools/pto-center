@@ -191,8 +191,7 @@ function createFleetViews(redraw) {
       try {
         await api('publish', {id: plan.id});
         requestedRound = r.id;
-        el('dialog').close();
-        await refresh();
+        await finishDialog(send);
       } finally { send.disabled = false; }
     });
     send.className = 'primary'; root.append(send);
