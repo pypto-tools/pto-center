@@ -72,6 +72,11 @@ function showServices(node) {
 function createTopology() {
   const host = el('map'), vertices = el('vertices'), canvas = el('connections');
   const pen = canvas.getContext('2d');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const theme = getComputedStyle(host);
+  const linkColors = Object.fromEntries(['online', 'offline', 'pending'].map(status =>
+    [status, theme.getPropertyValue('--link-' + status).trim()]));
+  let links = new Map(), animationFrame = 0;
   let expanded = new Set();
   try {
     const saved = JSON.parse(localStorage.getItem(modeKey));
@@ -226,11 +231,12 @@ function createTopology() {
     const [core, ...agents] = graph;
     const gap = compactLayout ? 15 : 23;
     if (compactLayout) {
-      const trunk = 24, inset = 46;
+      // Separate the three connection states on the compact layout's vertical trunk.
+      const trunks = {online: 12, offline: 23, pending: 34};
       core.x = 0;
       let y = core.h + gap * 1.5;
       for (const n of agents) {
-        n.x = inset; n.y = y; n.trunk = trunk;
+        n.x = 62; n.y = y; n.trunk = trunks[statusOf(n.node)];
         y += n.h + gap;
       }
     } else {
@@ -258,6 +264,34 @@ function createTopology() {
       world.w = Math.max(world.w, n.x + n.w);
       world.h = Math.max(world.h, n.y + n.h);
     }
+    links = new Map();
+    for (const n of agents) {
+      const status = statusOf(n.node);
+      if (!links.has(status)) links.set(status, {line: new Path2D(), ends: new Path2D()});
+      const {line, ends} = links.get(status);
+      const side = compactLayout ? 1 : n.side;
+      const portX = side > 0 ? n.x : n.x + n.w, endY = n.y + n.port;
+      const endX = status === 'pending' ? portX - side * 15 : portX;
+      if (compactLayout) {
+        line.moveTo(n.trunk, core.y + core.h);
+        line.lineTo(n.trunk, endY - 10);
+        line.quadraticCurveTo(n.trunk, endY, n.trunk + 10, endY);
+        line.lineTo(endX, endY);
+      } else {
+        const startX = side > 0 ? core.x + core.w : core.x;
+        const startY = core.y + core.port, bend = (endX - startX) * .52;
+        line.moveTo(startX, startY);
+        line.bezierCurveTo(startX + bend, startY, endX - bend, endY, endX, endY);
+      }
+      if (status === 'pending') {
+        const x = portX - side * 9;
+        ends.moveTo(x - 4, endY - 4); ends.lineTo(x + 4, endY + 4);
+        ends.moveTo(x - 4, endY + 4); ends.lineTo(x + 4, endY - 4);
+      } else {
+        ends.moveTo(portX + 2.5, endY);
+        ends.arc(portX, endY, 2.5, 0, 2 * Math.PI);
+      }
+    }
   }
   function draw() {
     if (!graph.length || !host.clientWidth) return;
@@ -272,37 +306,31 @@ function createTopology() {
     el('zoom-level').value = Math.round(scale * 100) + '%';
     el('zoom-in').disabled = scale >= 2;
     el('zoom-out').disabled = scale <= Math.min(.35, fitScale());
-    if (!pen) return;
-    pen.setTransform(ratio, 0, 0, ratio, 0, 0);
-    pen.clearRect(0, 0, w, h);
-    pen.translate(tx, ty); pen.scale(scale, scale);
-    const [core, ...agents] = graph;
-    for (const n of agents) {
-      if (!n.node.enrolled) continue;
-      const on = n.node.online;
-      pen.strokeStyle = on ? '#628f80' : '#767880';
-      pen.fillStyle = on ? '#81c4a7' : '#8c8e96';
-      pen.lineWidth = 1.35;
-      pen.setLineDash(on ? [] : [5, 5]);
-      pen.beginPath();
-      const endY = n.y + n.port;
-      let endX;
-      if (compactLayout) {
-        endX = n.x;
-        pen.moveTo(n.trunk, core.y + core.h);
-        pen.lineTo(n.trunk, endY - 10);
-        pen.quadraticCurveTo(n.trunk, endY, n.trunk + 10, endY);
-        pen.lineTo(endX, endY);
+    paintLinks();
+  }
+  function paintLinks(time = performance.now()) {
+    cancelAnimationFrame(animationFrame);
+    animationFrame = 0;
+    if (!pen || document.hidden || el('fleet').hidden) return;
+    const ratio = window.devicePixelRatio || 1;
+    pen.resetTransform();
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    pen.setTransform(ratio * scale, 0, 0, ratio * scale, ratio * tx, ratio * ty);
+    const flowing = links.has('online') && !reducedMotion.matches;
+    for (const [status, {line, ends}] of links) {
+      pen.strokeStyle = pen.fillStyle = linkColors[status];
+      pen.lineWidth = 1.8;
+      pen.setLineDash([7, 5]);
+      pen.lineDashOffset = flowing && status === 'online' ? -(time / 60 % 12) : 0;
+      pen.stroke(line);
+      if (status === 'pending') {
+        pen.setLineDash([]);
+        pen.stroke(ends);
       } else {
-        const startX = n.side > 0 ? core.x + core.w : core.x;
-        endX = n.side > 0 ? n.x : n.x + n.w;
-        const startY = core.y + core.port, bend = (endX - startX) * .52;
-        pen.moveTo(startX, startY);
-        pen.bezierCurveTo(startX + bend, startY, endX - bend, endY, endX, endY);
+        pen.fill(ends);
       }
-      pen.stroke();
-      pen.beginPath(); pen.arc(endX, endY, 2.5, 0, 2 * Math.PI); pen.fill();
     }
+    if (flowing) animationFrame = requestAnimationFrame(paintLinks);
   }
   function frame() {
     const top = el('map-view').closest('.map-top').offsetHeight + (compactLayout ? 28 : 42);
@@ -426,8 +454,10 @@ function createTopology() {
     if (host.clientWidth && (host.clientWidth !== lastWidth || host.clientHeight !== lastHeight)) {
       followFit = true;
       render();
-    }
+    } else paintLinks();
   }).observe(host);
+  reducedMotion.addEventListener('change', () => paintLinks());
+  document.addEventListener('visibilitychange', () => paintLinks());
   return {
     filterChanged,
     redraw: render,

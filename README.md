@@ -4,7 +4,7 @@
 
 首页 Control Center 以整页拓扑展示中心与各 Agent 的管理连接。展开机器的「详情」，可查看这台机器已接入的服务、版本和登录人数。点击「系统服务」可搜索该机的 systemd 服务。每台机器可以单独切回简约模式。切换到「工具版本」可对照安装和运行版本，「分批发布」可查看各批次的更新回执。下图使用演示数据。
 
-![Control Center 中的中心服务、在线与离线 Agent 以及未接入的主机](docs/images/control-center.png)
+![Control Center 中，在线 Agent 通过绿色虚线连接中心，离线为黄色虚线，未接入为带叉红色虚线](docs/images/control-center.png)
 
 ## 本地体验
 

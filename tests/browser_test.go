@@ -323,6 +323,58 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 		names('dialog .managed-list') === 'app-a,app-b,app-c,pto-agent'`)
 }
 
+func checkTopologyLinks(d *devTools) {
+	d.t.Helper()
+	d.eval(`window.sampleLink = async status => {
+		document.querySelector('[data-status="' + status + '"]').click();
+		const canvas = document.querySelector('#connections'), ctx = canvas.getContext('2d');
+		const hex = getComputedStyle(canvas).getPropertyValue('--link-' + status).trim();
+		const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+		const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+		const hasColor = p => pixels[p + 3] > 100 && rgb.every((v, i) => Math.abs(v - pixels[p + i]) < 4);
+		let colored = false;
+		for (let p = 0; p < pixels.length; p += 4) { if (hasColor(p)) { colored = true; break; } }
+		let cross = false;
+		if (status === 'pending') {
+		  const node = document.querySelector('.vertex.pending'), box = node.getBoundingClientRect();
+		  const core = document.querySelector('.vertex.core').getBoundingClientRect(), map = canvas.getBoundingClientRect();
+		  const scale = box.width / node.offsetWidth, ratio = canvas.width / map.width;
+		  const x = (box.right <= core.left ? box.right + 9 * scale : box.left - 9 * scale) - map.left;
+		  const header = node.querySelector('.node-toggle').getBoundingClientRect(), y = header.top + header.height / 2 - map.top;
+		  cross = [-3, 3].every(dx => [-3, 3].every(dy =>
+		    hasColor(4 * (Math.floor((y + dy * scale) * ratio) * canvas.width + Math.floor((x + dx * scale) * ratio)))));
+		}
+		const first = canvas.toDataURL();
+		await new Promise(resolve => setTimeout(resolve, 155));
+		return {colored, cross, moving: first !== canvas.toDataURL()};
+	}; true`)
+	check := func(status string, moving bool) {
+		d.t.Helper()
+		result := d.call("Runtime.evaluate", map[string]any{
+			"expression": fmt.Sprintf("sampleLink(%q)", status), "awaitPromise": true, "returnByValue": true,
+		})
+		var sample struct {
+			Result struct {
+				Value struct{ Colored, Cross, Moving bool }
+			}
+		}
+		if err := json.Unmarshal(result, &sample); err != nil || !sample.Result.Value.Colored ||
+			sample.Result.Value.Moving != moving || sample.Result.Value.Cross != (status == "pending") {
+			d.t.Fatalf("unexpected %s connection (moving=%v): %s", status, moving, result)
+		}
+	}
+	check("online", true)
+	check("offline", false)
+	check("pending", false)
+	d.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": false})
+	check("pending", false)
+	d.call("Emulation.clearDeviceMetricsOverride", map[string]any{})
+	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}})
+	check("online", false)
+	d.call("Emulation.setEmulatedMedia", map[string]any{"features": []any{}})
+	d.eval(`document.querySelector('[data-status=all]').click(); true`)
+}
+
 func TestBrowserBatchConfiguration(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
 	if chrome == "" {
@@ -358,6 +410,7 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 		document.querySelector('#vertices .offline[data-name="node-b"]') &&
 		document.querySelector('#vertices .pending[data-name="waiting-5"]') &&
 		document.querySelector('#map').getBoundingClientRect().bottom === innerHeight`)
+	checkTopologyLinks(&d)
 	d.eval(`document.querySelector('[data-name="node-b"] .node-toggle').click(); true`)
 	d.wait(`document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('0 人') &&
 		document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('离线快照') &&
