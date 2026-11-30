@@ -198,7 +198,7 @@ python3 scripts/package-agent-installer.py --release-dir dist/v0.3.0 \
 `pto-executor.service` 以 root（UID 0）运行，系统操作共用这一个执行器。它通过 `/run/pto-executor.sock` 接受本机 Agent 的请求，并向 Center 复核任务。网页上的分组授权适用于后续的每次部署。Agent、只读探测和工具适配器使用普通服务账号。[执行器服务单元](../deploy/pto-executor.service) · [套接字单元](../deploy/pto-executor.socket)
 
 1. **准备平台。** 先将 Center 和目标 Agent 工作进程更新至 v0.3.0 或后续支持执行器的版本。v0.2.3 的首装归档只包含 Center 和 Agent，已接入的 v0.2.3 节点需要用更新后的安装包加装执行器。对于已经通过系统包安装的原生服务，可给生成器加上 `--native-units /path/to/units.json`，文件内容例如 `{"caddy":"caddy.service"}`。使用受管服务模板的工具可以直接采用默认映射。
-2. **准备节点。** 新机照常运行前文的 `--node` 命令，新安装包会在启动 Agent 前启用执行器套接字。已接入的标准节点使用下面的加装命令，沿用原节点凭据、Agent 基础程序及工作进程。后续可用同一命令从新版安装包替换旧执行器，保留本机维护的服务映射。执行器升级等待正在处理的操作结束。
+2. **准备节点。** 执行器将受管服务安装到 `/opt/pto-managed`，要求 `/opt` 归 root 所有，组和其他用户均无写权限。可用 `stat -c '%A %U:%G %n' /opt` 核对。新机照常运行前文的 `--node` 命令，新安装包会在启动 Agent 前启用执行器套接字。已接入的标准节点使用下面的加装命令，沿用原节点凭据、Agent 基础程序及工作进程。后续可用同一命令从新版安装包替换旧执行器，保留本机维护的服务映射。执行器升级等待正在处理的操作结束。
 
 ```sh
 sudo python3 ~/pto-agent-install.pyz --node ci-test-01 --add-executor

@@ -38,5 +38,9 @@ jobs:
       - run: make build
       - name: Exercise the installed root executor on the disposable runner
         run: |
+          # Match the root executor's directory ownership and permissions on this disposable VM.
+          sudo chown root:root /opt
+          sudo chmod go-w /opt
+          stat -c '%A %U:%G %n' /opt
           go test -c -o "$RUNNER_TEMP/pto-systemd.test" ./tests
           sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v
