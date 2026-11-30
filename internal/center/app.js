@@ -394,6 +394,7 @@ async function refresh() {
   await renderHistory();
   if (!el('fleet').hidden) await updateTopology();
   if (!el('workflows').hidden) await workflowPage.refresh();
+  if (request === refreshRequest) pollError = '';
 }
 let centerRequest, centerSending = false;
 function renderCenterUpdate() {
@@ -933,13 +934,15 @@ el('newer').onclick = () => tryRun(() => {
     return renderHistory(historyCursors.slice(0, -1));
 });
 el('sync').onclick = () => tryRun(async () => {
+  const page = pageGeneration, dialog = dialogGeneration;
   const rows = await api('sync', {});
+  if (page !== pageGeneration || dialog !== dialogGeneration) return;
   const root = modal('仓库同步结果');
   if (!rows.length)
     root.append(make('p', '从 GitHub 导入发布包后，该来源将定期同步。'));
   for (const r of rows)
     root.append(make('p', r.repository + ' · ' + r.path + ' · ' + r.message));
-  await refresh();
+  await tryRun(refresh);
 });
 addEventListener('hashchange', () => { ++previewGeneration; showTab(); });
 showTab();
@@ -950,7 +953,6 @@ async function pollRefresh() {
   polling = true;
   try {
     await refresh();
-    pollError = '';
   } catch (e) {
     if (e.message !== pollError && report(e.message, 'error')) pollError = e.message;
   } finally {

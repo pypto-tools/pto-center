@@ -251,8 +251,18 @@ func TestBrowserTransientNotifications(t *testing.T) {
 
 	d.eval(`const realFetch = window.fetch.bind(window);
 		let delaySync = false, failState = false, failures = 0;
+		let delayRepository = false, finishRepository;
+		let holdNextState = false, finishOldState;
 		window.fetch = async (path, init) => {
+		  if (path === '/api/state' && holdNextState) {
+		    holdNextState = false;
+		    const response = await realFetch(path, init);
+		    await new Promise(resolve => { finishOldState = resolve; });
+		    return response;
+		  }
 		  if (path === '/api/state' && failState) { failures++; throw Error('刷新失败'); }
+		  if (path === '/api/sync' && delayRepository)
+		    await new Promise(resolve => { finishRepository = resolve; });
 		  if (path !== '/api/platform-sync') return realFetch(path, init);
 		  if (delaySync) await new Promise(resolve => {window.finishSync = resolve;});
 		  return Response.json(['pto-center', 'pto-agent'].map(id => ({manifest: {id}, version: 'v0.2.2'})));
@@ -276,14 +286,35 @@ func TestBrowserTransientNotifications(t *testing.T) {
 	d.eval(`q('#dialog-notice [aria-label="关闭提示"]').click(); true`)
 	d.wait(`q('#dialog').open && !!q('#dialog-notice:empty') && !!q('#notice:empty')`)
 
-	d.eval(`q('#close').click(); delaySync = true; q('#platform-sync').click(); location.hash = 'hosts'; true`)
-	d.wait(`!q('#hosts').hidden && typeof finishSync === 'function'`)
-	d.eval(`finishSync(); true`)
-	d.wait(`!q('#platform-sync').disabled && !!q('#notice:empty')`)
+	d.eval(`q('#close').click(); failState = true; q('#sync').click(); true`)
+	d.wait(`q('#dialog').open && q('#dialog-title').textContent === '仓库同步结果' &&
+		q('#dialog-notice').textContent.includes('刷新失败') && !!q('#notice:empty')`)
+	d.eval(`q('#close').click(); failState = false; failures = 0; delayRepository = true;
+		let syncDone = false; q('#sync').onclick().then(() => { syncDone = true; }); true`)
+	d.wait(`typeof finishRepository === 'function'`)
+	d.eval(`q('#register').click(); const replacement = q('#dialog-body input'); finishRepository(); true`)
+	d.wait(`syncDone && q('#dialog').open && replacement.isConnected && !!q('#dialog-notice:empty')`)
+
+	d.eval(`q('#close').click(); delaySync = true; finishRepository = undefined; syncDone = false;
+		Promise.all([q('#platform-sync').onclick(), q('#sync').onclick()]).then(() => { syncDone = true; });
+		location.hash = 'hosts'; true`)
+	d.wait(`!q('#hosts').hidden && typeof finishSync === 'function' && typeof finishRepository === 'function'`)
+	d.eval(`finishSync(); finishRepository(); true`)
+	d.wait(`syncDone && !q('#platform-sync').disabled && !q('#dialog').open && !!q('#notice:empty')`)
 	d.eval(`failState = true; poll(); true`)
 	d.wait(`q('#notice').textContent.includes('刷新失败')`)
 	d.eval(`q('#notice button').click(); window.firstPollTimer = lastTimer; poll(); true`)
 	d.wait(`failures === 2 && lastTimer === firstPollTimer && !!q('#notice:empty')`)
+	// A superseded successful response and a failed manual refresh do not count as recovery.
+	d.eval(`holdNextState = true; let oldRefreshDone = false;
+		q('#refresh').onclick().then(() => { oldRefreshDone = true; }); true`)
+	d.wait(`typeof finishOldState === 'function'`)
+	d.eval(`q('#refresh').onclick().then(() => { q('#notice button').click(); finishOldState(); }); true`)
+	d.wait(`oldRefreshDone && failures === 3 && !!q('#notice:empty')`)
+	d.eval(`const manualErrorTimer = lastTimer; poll(); true`)
+	d.wait(`failures === 4 && lastTimer === manualErrorTimer && !!q('#notice:empty')`)
+	d.eval(`failState = false; q('#refresh').onclick().then(() => { failState = true; poll(); }); true`)
+	d.wait(`failures === 5 && q('#notice').textContent.includes('刷新失败') && lastTimer !== manualErrorTimer`)
 }
 
 func TestBrowserManagedServiceInventory(t *testing.T) {
