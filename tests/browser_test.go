@@ -217,6 +217,43 @@ func TestBrowserWebLogin(t *testing.T) {
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
 }
 
+func TestBrowserManagedServiceInventory(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test the managed service list")
+	}
+	l := newLab(t)
+	first, _ := l.cliBundle("app-a", "v1", true)
+	second, _ := l.cliBundle("app-b", "v1", true)
+	third, _ := l.cliBundle("app-c", "v1", true)
+	l.add("worker", first)
+	l.until(func(s center.State) bool {
+		for _, o := range s.Inventory {
+			if o.Node == "worker" && o.Tool == third.Manifest.ID && o.Presence == "absent" {
+				return true
+			}
+		}
+		return false
+	})
+	l.run(first, "install", []string{"worker"}, nil, nil, "succeeded")
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/"})
+	d.submitLogin("viewer", "test-viewer")
+	d.wait(`!!document.querySelector('[data-name="worker"] .node-toggle')`)
+	d.eval(`document.querySelector('[data-name="worker"] .node-toggle').click();
+		window.names = list => [...document.querySelectorAll(list + ' .service-name')].map(n => n.textContent).join(','); true`)
+	d.wait(`names('.machine-detail .managed-list') === 'app-a,pto-agent' && !document.querySelector('[data-control="managed"]')`)
+	l.run(second, "install", []string{"worker"}, nil, nil, "succeeded")
+	l.run(third, "install", []string{"worker"}, nil, nil, "succeeded")
+	d.eval(`document.querySelector('#refresh').click(); true`)
+	d.wait(`names('.machine-detail .managed-list') === 'app-a,app-b,app-c' && document.querySelector('[data-control="managed"]')?.textContent.includes('4 项')`)
+	d.eval(`document.querySelector('[data-control="managed"]').click(); true`)
+	d.wait(`document.querySelector('#dialog-title').textContent === 'worker · 已接入服务' &&
+		names('dialog .managed-list') === 'app-a,app-b,app-c,pto-agent'`)
+}
+
 func TestBrowserBatchConfiguration(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
 	if chrome == "" {
@@ -255,14 +292,23 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.eval(`document.querySelector('[data-name="node-b"] .node-toggle').click(); true`)
 	d.wait(`document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('0 人') &&
 		document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('离线快照') &&
-		document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('失败') &&
+		document.querySelector('[data-name="node-b"] .managed-list').innerText.includes('demo-service') &&
+		document.querySelector('[data-name="node-b"] .managed-list').innerText.includes('运行 v1') &&
+		!document.querySelector('[data-name="node-b"] .machine-detail').innerText.includes('worker.service') &&
 		!document.querySelector('[data-name="node-a"] .machine-detail')`)
-	d.eval(`document.querySelector('[data-name="node-b"] .service-open').click(); true`)
-	d.wait(`document.querySelector('dialog').open && document.querySelectorAll('.dialog-services li').length===2`)
+	d.eval(`document.querySelector('[data-name="node-b"] [data-control="services"]').click(); true`)
+	d.wait(`document.querySelector('dialog').open && document.querySelectorAll('.dialog-services li').length===2 &&
+		document.querySelector('.dialog-services').innerText.includes('worker.service') && document.querySelector('.dialog-services').innerText.includes('失败')`)
 	d.eval(`const units=document.querySelector('#service-search'); units.value='ssh'; units.dispatchEvent(new Event('input')); true`)
 	d.wait(`document.querySelectorAll('.dialog-services li').length===1 && document.querySelector('.dialog-services').textContent.includes('运行中')`)
-	d.eval(`document.querySelector('#close').click(); document.querySelector('[data-name="waiting-5"] .node-toggle').click(); true`)
+	d.eval(`document.querySelector('#close').click(); document.querySelector('.core .node-toggle').click(); true`)
+	d.wait(`document.querySelector('.core .managed-list')?.innerText.includes('pto-center') &&
+		document.querySelectorAll('.core .managed-list li').length===1 &&
+		document.querySelector('.core .managed-list').innerText.includes('运行 ')`)
+	d.eval(`document.querySelector('.core .node-toggle').click(); document.querySelector('[data-name="waiting-5"] .node-toggle').click(); true`)
 	d.wait(`document.querySelector('[data-name="waiting-5"] .machine-detail').innerText.includes('未知') &&
+		document.querySelector('[data-name="waiting-5"] .machine-detail').innerText.includes('等待 Agent 接入') &&
+		!document.querySelector('[data-name="waiting-5"] .managed-list') &&
 		document.querySelectorAll('.vertex.expanded').length===2`)
 	d.call("Page.reload", map[string]any{})
 	d.wait(`document.querySelectorAll('.vertex.expanded').length===2 && !!document.querySelector('[data-name="node-b"].expanded')`)

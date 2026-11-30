@@ -8,17 +8,29 @@ function serviceLabel(unit) {
   return ({active: '已激活', inactive: '已停止', failed: '失败', activating: '启动中',
     deactivating: '停止中', reloading: '重载中', refreshing: '刷新中', maintenance: '维护中'})[unit.active] || unit.active;
 }
-function serviceRow(unit) {
+function statusRow(id, text, tone, hint) {
   const row = make('li');
   row.className = 'service-row';
-  const name = make('span', unit.unit), status = make('span', serviceLabel(unit));
+  const name = make('span', id), status = make('span', text);
   name.className = 'service-name';
-  name.title = unit.unit;
-  const tone = {active: 'running', failed: 'failed', activating: 'changing', deactivating: 'changing', reloading: 'changing'};
-  status.className = 'service-state ' + (tone[unit.active] || '');
-  status.title = unit.active + ' / ' + unit.sub;
+  name.title = id;
+  status.className = 'service-state ' + tone;
+  if (hint) status.title = hint;
   row.append(name, status);
   return row;
+}
+function serviceRow(unit) {
+  const tones = {active: 'running', failed: 'failed', activating: 'changing', deactivating: 'changing', reloading: 'changing'};
+  return statusRow(unit.unit, serviceLabel(unit), tones[unit.active] || '', unit.active + ' / ' + unit.sub);
+}
+function managedRow(report) {
+  const {tool, runningVersion, installedVersion} = report;
+  const labels = [];
+  if (installedVersion && installedVersion !== runningVersion) labels.push('已装 ' + installedVersion);
+  if (runningVersion) labels.push('运行 ' + runningVersion);
+  else labels.push(report.presence === 'present' ? '运行版本未知' : '版本未上报');
+  const tone = runningVersion && (!installedVersion || installedVersion === runningVersion) ? 'running' : '';
+  return statusRow(tool, labels.join(' · '), tone, report.seen ? '最近盘点 ' + dateText(report.seen) : '');
 }
 function sampleLabel(node) {
   if (!node.statusAt) return '尚无采样';
@@ -31,7 +43,11 @@ function sampleLabel(node) {
 }
 function showServices(node) {
   const root = modal(node.name + ' · 系统服务');
-  const all = node.status.services;
+  const all = node.status?.services;
+  if (!all?.length) {
+    root.append(make('p', all ? '本次采样没有系统服务。' : '尚无系统服务采样。'));
+    return;
+  }
   const subtitle = make('p', sampleLabel(node) + ' · systemd' +
     (node.status.servicesTruncated ? ' · 仅显示前 ' + all.length + ' 项' : ' · ' + all.length + ' 项'));
   subtitle.className = 'subtle';
@@ -71,6 +87,42 @@ function createTopology() {
   function saveModes() {
     try { localStorage.setItem(modeKey, JSON.stringify([...expanded])); } catch {}
   }
+  function appendManaged(body, node, core) {
+    const heading = make('div');
+    heading.className = 'detail-row';
+    heading.append(make('span', '已接入服务'));
+    body.append(heading);
+    if (!node.enrolled) {
+      heading.append(make('strong', '等待 Agent 接入'));
+      return;
+    }
+    let reports;
+    if (core) {
+      reports = [{tool: 'pto-center', runningVersion: state.centerUpdate?.running}];
+    } else {
+      const tools = inventoryByNode.get(node.name);
+      reports = Array.from(tools?.values() || []).filter(o => o.presence === 'present' && o.tool !== 'pto-agent');
+      const agent = tools?.get('pto-agent');
+      reports.push(agent?.presence === 'present' ? agent : {tool: 'pto-agent'});
+    }
+    const list = make('ul');
+    list.className = 'service-list managed-list';
+    list.setAttribute('aria-label', '已接入服务');
+    list.append(...reports.slice(0, 3).map(managedRow));
+    body.append(list);
+    if (reports.length > 3) {
+      const all = button('查看全部 ' + reports.length + ' 项', () => {
+        const root = modal(node.name + ' · 已接入服务'), full = make('ul');
+        full.className = 'service-list dialog-services managed-list';
+        full.append(...reports.map(managedRow));
+        root.append(full);
+      });
+      all.className = 'service-open';
+      all.dataset.control = 'managed';
+      all.setAttribute('aria-haspopup', 'dialog');
+      heading.append(all);
+    }
+  }
   function detail(node, core, lens) {
     const body = make('div');
     body.className = 'machine-detail';
@@ -93,37 +145,24 @@ function createTopology() {
         body.append(summary);
       }
     }
+    appendManaged(body, node, core);
     if (!core) {
       const groups = make('div');
       groups.className = 'detail-row membership';
       groups.append(make('span', '所属分组'), make('strong', groupText(node)));
       body.append(groups);
-      const agent = make('div'), inv = observation(node.name, 'pto-agent');
-      agent.className = 'detail-row';
-      agent.append(make('span', 'Agent 运行版本'), make('strong', inv?.runningVersion || '未上报'));
-      body.append(agent);
     }
     const logins = make('div');
     logins.className = 'detail-row';
     const count = node.status?.loggedInUsers;
     logins.append(make('span', '登录用户'), make('strong', count == null ? '未知' : count + ' 人'));
     const units = node.status?.services;
-    const title = make('div');
-    title.className = 'detail-row';
-    title.append(make('span', '系统服务'));
-    body.append(logins, title);
-    if (units?.length) {
-      const all = button('查看 ' + units.length + (node.status.servicesTruncated ? '+' : '') + ' 项', () => showServices(node));
-      all.className = 'service-open';
-      all.dataset.control = 'services';
-      title.append(all);
-      const rows = make('ul');
-      rows.className = 'service-list';
-      rows.append(...units.slice(0, 3).map(serviceRow));
-      body.append(rows);
-    } else {
-      title.append(make('strong', units ? '0 项' : '未知'));
-    }
+    const system = button('系统服务', () => showServices(node));
+    system.className = 'system-services';
+    system.dataset.control = 'services';
+    system.setAttribute('aria-haspopup', 'dialog');
+    system.append(make('span', units ? '查看 ' + units.length + (node.status.servicesTruncated ? '+' : '') + ' 项' : '未知'));
+    body.append(logins, system);
     const footer = make('div'), sampled = make('span', sampleLabel(node)), link = make('a', core ? '主机清单' : '该机工具');
     footer.className = 'detail-foot';
     sampled.title = node.statusAt ? dateText(node.statusAt) : '尚未收到主机状态';
@@ -394,8 +433,10 @@ function createTopology() {
     redraw: render,
     update(next) {
       state = next;
+      const installed = next.inventory.filter(o => o.presence === 'present')
+        .map(o => [o.node, o.tool, o.installedVersion, o.runningVersion, o.seen]);
       // Age can cross the stale threshold even if the server's snapshot has not changed.
-      const signature = JSON.stringify([next.nodes, next.centerStatus, next.centerStatusAt, next.centerUpdate?.running, Math.floor(Date.now() / 15000)]);
+      const signature = JSON.stringify([next.nodes, next.centerStatus, next.centerStatusAt, next.centerUpdate?.running, installed, Math.floor(Date.now() / 15000)]);
       if (signature !== lastState || focusOnShow) { lastState = signature; render(); }
     },
     showHost(name) {
