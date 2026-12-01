@@ -63,7 +63,7 @@ const statuses = {
   succeeded: '成功',
   failed: '失败',
   skipped: '跳过',
-  conflict: '配置冲突',
+  conflict: '操作冲突',
   'pending-activation': '待激活',
   unknown: '待核对',
   superseded: '已替代',
@@ -382,13 +382,7 @@ async function refresh() {
   renderCenterUpdate();
   publisherPage.render(state.publishers || [], state.role === 'admin');
   const old = el('tool').value;
-  el('tool').replaceChildren();
-  for (const t of state.tools) {
-    const opt = make('option', t.manifest.id + ' · ' + t.version);
-    opt.value = t.digest;
-    el('tool').append(opt);
-  }
-  if (state.tools.some(t => t.digest === old)) el('tool').value = old;
+  selectOptions(el('tool'), state.tools.map(t => [t.digest, t.manifest.id + ' · ' + t.version]), old);
   if (tool?.digest !== el('tool').value)
     chooseTool();
   else
@@ -405,9 +399,8 @@ function renderCenterUpdate() {
   if (!info) return;
   el('center-running').textContent = info.running + ' · ' + info.platform;
   const available = info.releases.filter(tool => tool.platforms.includes(info.platform));
-  const select = el('center-target'), previous = select.value;
-  select.replaceChildren(...available.map(tool => new Option(tool.version, tool.digest)));
-  if (available.some(tool => tool.digest === previous)) select.value = previous;
+  const select = el('center-target');
+  selectOptions(select, available.map(t => [t.digest, t.version]));
   const last = info.last;
   el('center-result').textContent = last ? '最近一次切换 · ' + last.expected + ' → ' + last.version + ' · ' + last.summary :
       !info.managed ? '中心机执行器未启用' : !available.length ? '等待注册本机架构的中心签名包' : '';
@@ -450,11 +443,12 @@ async function switchCenter(action, report) {
 }
 function chooseTool() {
   ++previewGeneration;
-  tool = state.tools.find(t => t.digest === el('tool').value);
+  const next = state.tools.find(t => t.digest === el('tool').value);
+  if (next?.manifest.id !== tool?.manifest.id) chosen.clear();
+  tool = next;
   el('tool-empty').hidden = !!tool;
   el('tool').disabled = !tool;
   el('operations').hidden = !tool;
-  chosen.clear();
   action = null;
   fields = [];
   el('executor-grants').hidden = true;
@@ -470,49 +464,97 @@ function chooseTool() {
              })),
     ...(tool.manifest.actions || [])
   ];
+  let first;
   for (const a of all) {
     if (a.effect === 'change' && state.role !== 'admin') continue;
     const b = button(a.title, () => selectAction(a, b));
+    b.dataset.action = a.id;
     b.setAttribute('aria-pressed', 'false');
     el('actions').append(b);
-    if (!action) selectAction(a, b);
+    if (!first || a.id === 'probe') first = [a, b];
   }
-  targets();
+  if (first) selectAction(...first);
 }
 function matches(n) {
   return targetGroups.matches(n) && hostMatches(n, el('filter').value);
 }
-function eligible(n) {
-  if (!n.enrolled) return false;
-  if (tool?.manifest.systemActions?.[action?.id] && !observation(n.name, 'pto-agent')?.executor) return false;
-  if (tool?.manifest.id === 'pto-agent' && agentTargetHint(n)) return false;
-  if (!action || action.id === 'probe') return true;
+function targetHint(n, id = action?.id) {
+  if (!n.enrolled) return '未接入';
+  if (tool.manifest.systemActions?.[id] && !observation(n.name, 'pto-agent')?.executor) return '尚未上报 root 执行器';
   const o = observation(n.name, tool.manifest.id);
-  if (action.id === 'install') return o?.presence === 'absent';
-  return o?.presence === 'present' &&
-      (!o.capabilities || o.capabilities.includes(action.id));
+  if (tool.manifest.id === 'pto-agent') {
+    if (!o?.platform) return '尚未上报 Agent 版本';
+    if (id && id !== 'probe') {
+      if (!o.capabilities?.includes(id)) return '此 Agent 未启用托管升级';
+      if (!tool.platforms?.includes(o.platform)) return '发布包缺少 ' + o.platform + ' 程序';
+    }
+  }
+  if (!id || id === 'probe') return '';
+  if (!o) return '等待盘点';
+  if (id === 'install') return o.presence === 'absent' ? '' : presence[o.presence] || '无法判定';
+  if (o.presence !== 'present') return presence[o.presence] || '无法判定';
+  if (o.capabilities && !o.capabilities.includes(id)) return '不支持此操作';
+  if (id === 'update' || id === 'rollback') {
+    const current = state.versionOrder?.[o.installedVersion], target = state.versionOrder?.[tool.version];
+    if (o.installedVersion === tool.version) return '已是目标版本';
+    if (Number.isInteger(current) && Number.isInteger(target)) {
+      if (target === current) return '与目标版本优先级相同';
+      if (target < current && id === 'update') return '目标版本较低，应选择回退';
+      if (target > current && id === 'rollback') return '目标版本较高，应选择更新';
+    }
+  }
+  return '';
 }
-function agentTargetHint(n) {
-  const o = observation(n.name, 'pto-agent');
-  if (!o?.platform) return '尚未上报 Agent 版本';
-  if (!action || action.id === 'probe') return '';
-  if (!o.capabilities?.includes(action.id)) return '此 Agent 未启用托管升级';
-  return tool.platforms?.includes(o.platform) ? '' : '发布包缺少 ' + o.platform + ' 程序';
+function eligible(n) {
+  return !targetHint(n);
+}
+function updateVersionButtons() {
+  const scope = state.nodes.filter(n => chosen.size ? chosen.has(n.name) : matches(n));
+  const blockedReasons = new Set();
+  let versionActionAvailable = false;
+  for (const b of el('actions').querySelectorAll('[data-action="update"],[data-action="rollback"]')) {
+    const reasons = new Set(scope.map(n => targetHint(n, b.dataset.action)));
+    const anyEligible = reasons.delete('');
+    b.disabled = !anyEligible || (chosen.size > 0 && reasons.size > 0);
+    b.title = '';
+    if (b.disabled) {
+      b.title = reasons.size === 1 ? reasons.values().next().value :
+          chosen.size ? '所选主机无法统一执行此操作，请分别选择' : '当前范围没有可以执行此操作的主机';
+      if (chosen.size) reasons.forEach(reason => blockedReasons.add(reason));
+    } else {
+      versionActionAvailable = true;
+    }
+  }
+  if (versionActionAvailable || !blockedReasons.size) return '';
+  return blockedReasons.size === 1 ? blockedReasons.values().next().value : '所选主机没有共同可用的版本操作，请分别选择';
 }
 function selectionSummary() {
+  const versionHint = updateVersionButtons();
   const size = chosen.size;
   const hidden = state.nodes.filter(n => chosen.has(n.name) && !matches(n)).length;
   const missingField = action?.id === 'apply-config' && !fields.some(f => f.toggle.checked);
   const count = '已选 ' + size + ' 台';
   if (el('selected-count').textContent !== count) el('selected-count').textContent = count;
   const hint = size ? count + (hidden ? '，其中 ' + hidden + ' 台在筛选外' : '') : '请选择目标机器';
-  el('selection-summary').textContent = hint + (size && missingField ? ' · 请选择配置字段' : '');
+  const detail = missingField && size ? '请选择配置字段' :
+      ['probe', 'update', 'rollback'].includes(action?.id) ? versionHint : '';
+  const summary = detail ? hint + ' · ' + detail : hint;
+  if (el('selection-summary').textContent !== summary) el('selection-summary').textContent = summary;
   el('preview').disabled = !action || !size || missingField;
   el('none').disabled = !size;
   el('all').disabled = !state.nodes.some(n => matches(n) && eligible(n) && !chosen.has(n.name));
 }
 function targets() {
   if (!tool) return;
+  if (action?.id === 'update' || action?.id === 'rollback') {
+    updateVersionButtons();
+    if (el('actions').querySelector('.chosen:disabled')) {
+      // A refresh or a new filter can invalidate the direction. Return to the read-only
+      // action so a mixed selection stays visible and needs a new operator choice.
+      el('actions').querySelector('[data-action="probe"]').click();
+      return;
+    }
+  }
   const allowed = new Set(state.nodes.filter(eligible).map(n => n.name));
   for (const name of chosen) {
     if (!allowed.has(name)) {
@@ -540,11 +582,9 @@ function targets() {
       selectionSummary();
     };
     const o = observation(n.name, tool.manifest.id);
-    const why = cb.disabled && n.enrolled
-        ? (tool.manifest.systemActions?.[action?.id] && !observation(n.name, 'pto-agent')?.executor ? '尚未上报 root 执行器' :
-            tool.manifest.id === 'pto-agent' ? agentTargetHint(n) : !o ? '等待盘点' : action?.id === 'install' && o.presence === 'present' ? '已安装' :
-            o.presence === 'present' ? '不支持此操作' : presence[o.presence]) : '';
-    label.append(cb, stack(n.name, [groupText(n), why].filter(Boolean).join(' · ')), connectionBadge(n));
+    const why = cb.disabled && n.enrolled ? targetHint(n) : '';
+    const version = o?.installedVersion ? '已安装 ' + o.installedVersion : '';
+    label.append(cb, stack(n.name, [groupText(n), version, why].filter(Boolean).join(' · ')), connectionBadge(n));
     list.append(label);
     if (focus === n.name) cb.focus({preventScroll: true});
   }

@@ -118,6 +118,9 @@ func (a Agent) handleSelf(ctx context.Context, key string, t p.Task, path string
 	if inv.Running == t.Version {
 		return reply("skipped", "Agent 已运行目标版本 "+t.Version)
 	}
+	if reason := p.VersionActionProblem(inv.Installed, t.Version, t.Action); reason != "" {
+		return reply("conflict", reason)
+	}
 	if s.Trial != nil {
 		return reply("conflict", "另一项 Agent 切换仍在核实")
 	}

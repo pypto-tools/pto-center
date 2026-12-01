@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/pypto-tools/pto-center/internal/buildversion"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
@@ -50,25 +49,6 @@ type centerUpdateInfo struct {
 	Last     *centerChange   `json:"last,omitempty"`
 }
 
-func centerReleaseAction(running, target string) string {
-	if running == target {
-		return ""
-	}
-	current, currentErr := semver.NewVersion(running)
-	next, nextErr := semver.NewVersion(target)
-	if currentErr != nil || nextErr != nil {
-		return "switch" // Custom build labels have no defined version order.
-	}
-	switch next.Compare(current) {
-	case 1:
-		return "update"
-	case -1:
-		return "rollback"
-	default:
-		return ""
-	}
-}
-
 func (s *Server) centerUpdateInfo() (centerUpdateInfo, error) {
 	out := centerUpdateInfo{Running: buildversion.Current(), Platform: runtime.GOOS + "/" + runtime.GOARCH, Managed: s.Supervised}
 	rows, err := s.Store.db.Query("SELECT meta FROM bundles WHERE tool=? ORDER BY rowid DESC", p.CenterTool)
@@ -81,7 +61,7 @@ func (s *Server) centerUpdateInfo() (centerUpdateInfo, error) {
 	}
 	for i := range out.Releases {
 		release := &out.Releases[i]
-		release.Action = centerReleaseAction(out.Running, release.Version)
+		release.Action = p.ReleaseDirection(out.Running, release.Version)
 	}
 	out.Last, err = readCenterChange(s.Store.db.QueryRow("SELECT " + centerFields + " FROM center_changes ORDER BY seq DESC LIMIT 1"))
 	return out, err
@@ -116,7 +96,7 @@ func (s *Store) queueCenterChange(in centerChangeRequest, running string) (*cent
 	if in.Expected != running {
 		return nil, errors.New("当前运行版本已改变，请刷新")
 	}
-	direction := centerReleaseAction(running, tool.Version)
+	direction := p.ReleaseDirection(running, tool.Version)
 	// Older clients supply an explicit update or rollback for unordered custom builds.
 	switch {
 	case direction == "":
