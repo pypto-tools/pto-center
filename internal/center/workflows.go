@@ -42,10 +42,11 @@ type WorkflowStepInput struct {
 }
 
 type WorkflowStart struct {
-	RequestID string   `json:"requestId"`
-	Workflow  string   `json:"workflow"`
-	Revision  int      `json:"revision"`
-	Nodes     []string `json:"nodes"`
+	RequestID     string   `json:"requestId"`
+	Workflow      string   `json:"workflow"`
+	Revision      int      `json:"revision"`
+	Nodes         []string `json:"nodes"`
+	Registrations []int64  `json:"registrations,omitempty"`
 }
 
 type WorkflowRunInfo struct {
@@ -275,6 +276,9 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		return in.RequestID, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if err := checkRegistrations(tx, in.Nodes, in.Registrations); err != nil {
 		return "", err
 	}
 	w, err := readWorkflow(tx.QueryRow("SELECT id,name,revision,steps FROM workflows WHERE id=?", in.Workflow))

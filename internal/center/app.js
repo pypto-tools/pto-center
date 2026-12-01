@@ -45,7 +45,7 @@ async function api(path, body) {
   } catch {
     data = {error: text};
   }
-  if (!response.ok) throw Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(Error(data.error || response.statusText), {status: response.status});
   return data;
 }
 const labels = {
@@ -67,6 +67,7 @@ const statuses = {
   'pending-activation': '待激活',
   unknown: '待核对',
   superseded: '已替代',
+  cancelled: '已取消',
   progress: '执行中'
 };
 const presence = {
@@ -74,7 +75,7 @@ const presence = {
   absent: '未安装',
   unknown: '无法判定'
 };
-let state, tool, action, chosen = new Set(), fields = [];
+let state, tool, action, chosen = new Map(), fields = [];
 const inventoryByNode = new Map();
 const toolRepositories = new Map();
 const categoryNames = {internal: '内部工具', external: '外部工具', unknown: '来源未登记'};
@@ -110,7 +111,7 @@ function toolCategory(repository) {
   return slug.startsWith('pypto-tools/') && slug !== 'pypto-tools/pto-external-tools' ? 'internal' : 'external';
 }
 function installedCategory(id, version) {
-  if (id === 'pto-agent' || id === 'pto-center') return 'internal';
+  if (['pto-agent', 'pto-center', 'pto-executor'].includes(id)) return 'internal';
   const versions = toolRepositories.get(id);
   return toolCategory(versions?.get(version) || versions?.values().next().value);
 }
@@ -294,9 +295,9 @@ function showTab() {
   document.body.classList.toggle('canvas-view', tab === 'fleet');
   el('page-name').textContent = document.querySelector('nav a[aria-current=page]').textContent;
   el('hosts-title').textContent = inventoryHost ? inventoryHost + ' · 主机详情' : '主机清单';
-  el('host-update-proxy').hidden = true;
+  el('host-components').hidden = el('host-update-proxy').hidden = true;
   el('host-directory').hidden = el('host-directory-actions').hidden = !!inventoryHost;
-  el('host-inventory').hidden = el('host-back').hidden = !inventoryHost;
+  el('host-inventory').hidden = el('host-detail-actions').hidden = !inventoryHost;
   if (tab === 'hosts' && state) fleetTable();
   if (tab === 'fleet' && state) tryRun(updateTopology);
   if (tab === 'workflows' && state) tryRun(() => workflowPage.refresh());
@@ -338,10 +339,14 @@ function fleetTable() {
       edit.setAttribute('aria-label', '编辑 ' + n.name + ' 的分组');
       host.append(edit);
       if (n.enrolled) {
-        const run = button('运行工作流', () => workflowPage.forNode(n.name));
+        const run = button('运行工作流', () => workflowPage.forNode(n));
         run.className = 'group-edit'; run.setAttribute('aria-label', '在 ' + n.name + ' 上运行工作流');
         host.append(run);
       }
+      const remove = button('删除节点', () => confirmNodeRemoval(n));
+      remove.className = 'group-edit danger';
+      remove.setAttribute('aria-label', '删除节点 ' + n.name);
+      host.append(remove);
     }
     return [host, connectionBadge(n), ...ids.map(id => {
       const o = observation(n.name, id);
@@ -367,8 +372,51 @@ function fleetTable() {
   el('fleet-empty').hidden = rows.length > 0;
   el('fleet-empty').textContent = state.nodes.length ? '没有匹配的主机' : '尚无已登记的主机';
 }
+function renderHostComponents(node) {
+  const panel = el('host-components');
+  panel.hidden = !node;
+  if (!node) return;
+  const agent = observation(node.name, 'pto-agent'), executor = observation(node.name, 'pto-executor');
+  const current = executor?.runningVersion;
+  el('host-component-versions').textContent = 'Agent · ' + (agent?.runningVersion || '未上报') +
+      '　执行器 · ' + (current || (agent?.executor ? '已接入，版本未上报' : '未上报'));
+  const allowed = node.enrolled && executor?.capabilities?.includes('update');
+  const releases = state.tools.filter(t => t.manifest.id === 'pto-executor' && t.platforms?.includes(executor?.platform));
+  const select = el('host-executor-target');
+  selectOptions(select, releases.map(t => [t.digest, t.version]), panel.dataset.node === node.name ? select.value : '');
+  panel.dataset.node = node.name;
+  el('host-executor-controls').hidden = state.role !== 'admin' || !allowed || !releases.length;
+  const task = state.tasks.find(t => !t.removedNode && t.node === node.name && t.tool === 'pto-executor' && t.action !== 'probe');
+  const active = task && ['queued', 'dispatched'].includes(task.state);
+  const hint = !node.enrolled ? '等待节点接入' : !allowed ? '升级 Agent，并用支持网页升级的站点安装包执行一次 --add-executor。' :
+      !releases.length ? '请在「工具与配置 → 中心版本」同步含执行器的官方发布包。' : '';
+  el('host-executor-status').textContent = [hint, task && ((statuses[task.state] || task.state) + ' · ' +
+      task.targetVersion + (task.result?.summary ? ' · ' + task.result.summary : ''))].filter(Boolean).join('　');
+  const updateButtons = () => {
+    const release = releases.find(t => t.digest === select.value);
+    for (const [id, key] of [['update', 'host-executor-upgrade'], ['rollback', 'host-executor-rollback']]) {
+      const control = el(key);
+      const reason = release && versionActionHint(current, release.version, id);
+      control.disabled = !allowed || !release || active || !!reason;
+      control.title = active ? '等待上一项执行器任务完成' : reason || '';
+      control.onclick = () => tryRun(async () => {
+        if (control.disabled || state.role !== 'admin') return;
+        const generation = ++previewGeneration;
+        const plan = await api('preview', {bundle: release.digest, action: id, nodes: [node.name], registrations: [node.registration]});
+        if (generation === previewGeneration && location.hash === '#hosts/' + node.name)
+          confirmPlan(plan, release, {id, title: control.textContent}, false);
+      });
+    }
+  };
+  select.onchange = updateButtons;
+  updateButtons();
+}
 function renderHostInventory() {
   const node = state.nodes.find(n => n.name === inventoryHost);
+  const remove = el('host-delete');
+  remove.hidden = !node || state.role !== 'admin';
+  remove.onclick = () => tryRun(() => confirmNodeRemoval(node));
+  renderHostComponents(node);
   el('host-update-proxy').hidden = !node;
   el('host-proxy-value').textContent = node?.updateProxy || '使用本机默认设置';
   el('host-proxy-test').hidden = el('host-proxy-edit').hidden = !node || state.role !== 'admin';
@@ -428,7 +476,7 @@ function drawHistory(tasks) {
     details.append(make('summary', t.result?.summary || '查看详情'));
     if (t.action === 'install') details.append(installPhaseList(t.result?.phases, ['queued', 'dispatched'].includes(t.state)));
     details.append(make('pre', JSON.stringify(t, null, 2)));
-    return [stack(t.node, t.tool), actionTitle(t), taskBadge(t), details,
+    return [stack(t.node + (t.removedNode ? '（已删除）' : ''), t.tool), actionTitle(t), taskBadge(t), details,
             stack(t.actor, dateText(t.created))];
   }));
   el('history-count').textContent = '本页 ' + tasks.length + ' 条';
@@ -569,10 +617,11 @@ function targetHint(n, id = action?.id) {
   if (!n.enrolled) return '未接入';
   if (tool.manifest.systemActions?.[id] && !observation(n.name, 'pto-agent')?.executor) return '尚未上报 root 执行器';
   const o = observation(n.name, tool.manifest.id);
-  if (tool.manifest.id === 'pto-agent') {
-    if (!o?.platform) return '尚未上报 Agent 版本';
+  if (tool.manifest.id === 'pto-agent' || tool.manifest.id === 'pto-executor') {
+    const component = tool.manifest.id === 'pto-executor' ? '执行器' : 'Agent';
+    if (!o?.platform) return '尚未上报' + component + '版本';
     if (id && id !== 'probe') {
-      if (!o.capabilities?.includes(id)) return '此 Agent 未启用托管升级';
+      if (!o.capabilities?.includes(id)) return component + '未启用托管升级';
       if (!tool.platforms?.includes(o.platform)) return '发布包缺少 ' + o.platform + ' 程序';
     }
   }
@@ -581,14 +630,16 @@ function targetHint(n, id = action?.id) {
   if (id === 'install') return o.presence === 'absent' ? '' : presence[o.presence] || '无法判定';
   if (o.presence !== 'present') return presence[o.presence] || '无法判定';
   if (o.capabilities && !o.capabilities.includes(id)) return '不支持此操作';
-  if (id === 'update' || id === 'rollback') {
-    const current = state.versionOrder?.[o.installedVersion], target = state.versionOrder?.[tool.version];
-    if (o.installedVersion === tool.version) return '已是目标版本';
-    if (Number.isInteger(current) && Number.isInteger(target)) {
-      if (target === current) return '与目标版本优先级相同';
-      if (target < current && id === 'update') return '目标版本较低，应选择回退';
-      if (target > current && id === 'rollback') return '目标版本较高，应选择更新';
-    }
+  return versionActionHint(o.installedVersion, tool.version, id);
+}
+function versionActionHint(installed, targetVersion, id) {
+  if (id !== 'update' && id !== 'rollback') return '';
+  const current = state.versionOrder?.[installed], target = state.versionOrder?.[targetVersion];
+  if (installed === targetVersion) return '已是目标版本';
+  if (Number.isInteger(current) && Number.isInteger(target)) {
+    if (target === current) return '与目标版本优先级相同';
+    if (target < current && id === 'update') return '目标版本较低，应选择回退';
+    if (target > current && id === 'rollback') return '目标版本较高，应选择更新';
   }
   return '';
 }
@@ -642,9 +693,9 @@ function targets() {
       return;
     }
   }
-  const allowed = new Set(state.nodes.filter(eligible).map(n => n.name));
-  for (const name of chosen) {
-    if (!allowed.has(name)) {
+  const allowed = new Map(state.nodes.filter(eligible).map(n => [n.name, n.registration]));
+  for (const [name, registration] of chosen) {
+    if (allowed.get(name) !== registration) {
       chosen.delete(name);
       ++previewGeneration;
     }
@@ -663,7 +714,7 @@ function targets() {
     cb.onchange = () => {
       ++previewGeneration;
       if (single) chosen.clear();
-      if (cb.checked) chosen.add(n.name);
+      if (cb.checked) chosen.set(n.name, n.registration);
       else chosen.delete(n.name);
       updateBaselines();
       selectionSummary();
@@ -771,7 +822,7 @@ function schemaField(key, s) {
 function updateBaselines() {
   if (action?.id !== 'apply-config') return;
   for (const f of fields) {
-    const all = [...chosen].map(n => observation(n, tool.manifest.id)
+    const all = [...chosen.keys()].map(n => observation(n, tool.manifest.id)
         ?.configBySchema?.[tool.manifest.configSchemaVersion]?.[f.key]);
     const same = all.every(x => JSON.stringify(x) === JSON.stringify(all[0]));
     f.baseline.textContent = all.length ? '当前值 · ' + (same ? display(all[0]) : '多个值') : '';
@@ -842,7 +893,8 @@ async function preview() {
     plan = await api('preview', {
       bundle: tool.digest,
       action: selectedAction.id,
-      nodes: [...chosen],
+      nodes: [...chosen.keys()],
+      registrations: [...chosen.values()],
       params: cfg ? {} : v,
       values: cfg ? v : {}
     });
@@ -851,8 +903,11 @@ async function preview() {
     return;
   }
   if (generation !== previewGeneration) return;
+  confirmPlan(plan, tool, selectedAction, cfg);
+}
+function confirmPlan(plan, release, selectedAction, cfg) {
   const root = modal('确认发布 · ' + selectedAction.title);
-  const context = make('p', tool.manifest.id + ' · ' + tool.version + ' · ' + plan.tasks.length + ' 台目标机器');
+  const context = make('p', release.manifest.id + ' · ' + release.version + ' · ' + plan.tasks.length + ' 台目标机器');
   context.className = 'preview-context';
   const scroll = make('div');
   scroll.className = 'scroll';
@@ -976,11 +1031,43 @@ async function editExecutorGrants(selectedTool, selectedAction, operation) {
   });
   root.append(save);
 }
+function confirmNodeRemoval(node) {
+  const root = modal('删除节点 · ' + node.name);
+  root.append(make('p', node.enrolled ?
+      '删除后，该机将从主机清单和拓扑移除，Agent 凭据随即失效。排队任务会取消，已派发任务的结果需在原机核对。发布记录保留。' :
+      '删除后，该节点将从主机清单和拓扑移除，原注册码随即失效。可以使用相同名称重新注册。'));
+  const actions = make('div');
+  actions.className = 'dialog-actions';
+  const cancel = button('取消', () => el('dialog').close());
+  const confirm = button('确认删除', async () => {
+    if (confirm.disabled) return;
+    confirm.disabled = true;
+    try {
+      await api('delete-node', {name: node.name, registration: node.registration});
+      if (confirm.isConnected && el('dialog').open) {
+        el('dialog').close();
+        if (location.hash === '#hosts/' + node.name) {
+          history.replaceState(null, '', '#hosts');
+          showTab();
+        }
+        notifier()('已删除节点 ' + node.name);
+      }
+      await refresh();
+    } finally {
+      confirm.disabled = false;
+    }
+  });
+  confirm.className = 'danger confirm-delete';
+  actions.append(cancel, confirm);
+  root.append(actions);
+  cancel.focus();
+}
+
 function editGroups(node) {
   const root = modal('编辑分组 · ' + node.name);
   const groups = groupEditor(root, node.groups);
   const save = button('保存分组', async () => {
-    await api('node-groups', {name: node.name, expectedGroups: node.groups, groups: groups()});
+    await api('node-groups', {name: node.name, registration: node.registration, expectedGroups: node.groups, groups: groups()});
     await finishDialog(save);
   });
   root.append(save);
@@ -1013,7 +1100,7 @@ function editHostProxy(node, testOnOpen = false) {
     setBusy(true);
     results.textContent = '正在从 ' + node.name + (proxy ? ' 通过此代理测试…' : ' 直连测试…');
     try {
-      const sites = await api('test-node-update-proxy', {name: node.name, proxy});
+      const sites = await api('test-node-update-proxy', {name: node.name, registration: node.registration, proxy});
       if (!form.isConnected || !el('dialog').open) return;
       const tbl = make('table');
       tbl.setAttribute('aria-label', '站点连通性测试结果');
@@ -1036,7 +1123,7 @@ function editHostProxy(node, testOnOpen = false) {
     setBusy(true);
     tryRun(async () => {
       try {
-        await api('node-update-proxy', {name: node.name, expected: original, proxy});
+        await api('node-update-proxy', {name: node.name, registration: node.registration, expected: original, proxy});
         await finishDialog(save);
       } finally {
         setBusy(false);
@@ -1138,7 +1225,7 @@ el('filter').oninput = targets;
 el('all').onclick = () => {
   ++previewGeneration;
   state.nodes.filter(n => matches(n) && eligible(n))
-      .forEach(n => chosen.add(n.name));
+      .forEach(n => chosen.set(n.name, n.registration));
   targets();
 };
 el('none').onclick = () => {

@@ -1,0 +1,9 @@
+[Unit]
+Description=Recover interrupted PTO executor upgrades
+
+[Path]
+PathExists=/var/lib/pto-executor/update/pending.json
+Unit=pto-executor-update.service
+
+[Install]
+WantedBy=multi-user.target

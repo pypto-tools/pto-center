@@ -28,7 +28,8 @@ def write_bootstrap(dest, images, repo):
                 if name == "pto-executor":
                     entries.extend(("deploy/" + unit, (repo / "deploy" / unit).read_bytes(), 0o644)
                                    for unit in ("pto-executor.socket", "pto-managed@.service",
-                                                "pto-maint-.service.d/80-pto-update-proxy.conf"))
+                                                "pto-maint-.service.d/80-pto-update-proxy.conf",
+                                                "pto-executor-update.service", "pto-executor-update.socket", "pto-executor-update.path"))
                 for filename, contents, mode in entries:
                     item = tarfile.TarInfo(filename)
                     item.size, item.mode = len(contents), mode
@@ -39,7 +40,7 @@ def package(args, repo, out, scratch):
     cli = args.cli.resolve()
     publisher = args.publisher.resolve()
     revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
-    components = ("pto-center", "pto-agent")
+    components = ("pto-center", "pto-agent", "pto-executor")
     inputs = {name: [] for name in components}
     for arch, machine in (("amd64", 62), ("arm64", 183)):
         source = args.artifacts / ("linux-" + arch)
@@ -47,15 +48,14 @@ def package(args, repo, out, scratch):
         if (meta["version"], meta["platform"], meta["revision"]) != (args.version, "linux/" + arch, revision):
             raise ValueError(f"{arch}: build does not match the selected version, platform and Git commit")
         images = {}
-        for name in (*components, "pto-executor"):
+        for name in components:
             file = source / name
             data = file.read_bytes()
             if (sha(data) != meta["hashes"][name] or data[:6] != b"\x7fELF\x02\x01"
                     or int.from_bytes(data[18:20], "little") != machine):
                 raise ValueError(f"{arch}/{name}: binary checksum or ELF platform mismatch")
             images[name] = data
-            if name in inputs:
-                inputs[name].extend(["--binary", file])
+            inputs[name].extend(["--binary", file])
         write_bootstrap(out / f"pto-center-{args.version}-linux-{arch}.tar.gz", images, repo)
 
     pub = out / "release.pub"
@@ -64,7 +64,8 @@ def package(args, repo, out, scratch):
     subprocess.run([cli, "init", "--state", state, "--trust", pub], check=True)
     for name in components:
         bundle = out / f"{name}-{args.version}.json"
-        built = subprocess.check_output([cli, "pack-" + name[4:], "--version", args.version, *inputs[name],
+        unit_dir = ["--dir", repo / "deploy"] if name == "pto-executor" else []
+        built = subprocess.check_output([cli, "pack-" + name[4:], "--version", args.version, *inputs[name], *unit_dir,
                                          "--signing-key", publisher / "signing.key", "--out", bundle])
         registered = subprocess.check_output([cli, "register", "--state", state, "--file", bundle])
         if built != registered:

@@ -14,12 +14,14 @@ import (
 const (
 	AgentTool           = "pto-agent"
 	CenterTool          = "pto-center"
+	ExecutorTool        = "pto-executor"
 	MaxAgentBundle      = 32 << 20
 	MaxAgentBinary      = 48 << 20
 	AgentVersionHeader  = "X-PTO-Agent-Version"
 	AgentPlatformHeader = "X-PTO-Agent-Platform"
 	AgentManagedHeader  = "X-PTO-Agent-Managed"
 	agentManifest       = `{"apiVersion":"pto-center/v1","id":"pto-agent","source":{"type":"git","repository":"pypto-tools/pto-center"},"adapter":"builtin/agent","capabilities":["probe","update","rollback"]}`
+	executorManifest    = `{"apiVersion":"pto-center/v1","id":"pto-executor","source":{"type":"git","repository":"pypto-tools/pto-center"},"adapter":"builtin/executor","capabilities":["probe","update","rollback"]}`
 	centerManifest      = `{"apiVersion":"pto-center/v1","id":"pto-center","source":{"type":"git","repository":"pypto-tools/pto-center"},"adapter":"builtin/center","capabilities":["probe","update","rollback"]}`
 	// A pre-management Agent interpreting this as an ordinary adapter can only
 	// report unknown. Only the native updater may activate the payload.

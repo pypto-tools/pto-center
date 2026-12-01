@@ -33,6 +33,7 @@ func run() error {
 	flag.StringVar(&a.Dir, "state", "", "private agent state")
 	flag.StringVar(&a.Base, "center", "", "node endpoint URL")
 	flag.StringVar(&a.ExecutorSocket, "executor-socket", "/run/pto-executor.sock", "local system operation socket")
+	flag.StringVar(&a.UpdaterSocket, "executor-update-socket", "/run/pto-executor-update.sock", "local platform upgrade socket")
 	flag.StringVar(&trust, "trust", "", "trusted release public key")
 	flag.StringVar(&ca, "ca", "", "private HTTPS CA certificate")
 	flag.StringVar(&invite, "invite-file", "", "file with enrollment token")

@@ -30,6 +30,10 @@ func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key st
 	inv := a.selfInventory()
 	req.Header.Set(p.AgentVersionHeader, inv.Running)
 	req.Header.Set(p.WorkerInstanceHeader, a.workerInstance)
+	req.Header.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
+	if inv.ExecutorManaged {
+		req.Header.Set(p.ExecutorManagedHeader, "1")
+	}
 	if inv.Executor {
 		req.Header.Set(p.ExecutorHeader, "1")
 	} else {

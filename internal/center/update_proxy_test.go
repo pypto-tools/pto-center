@@ -37,7 +37,7 @@ func TestUpdateProxyDispatchSnapshot(t *testing.T) {
 	}
 	next := func(supports bool) p.Task {
 		t.Helper()
-		task, err := s.nextForAgent(context.Background(), "worker", true, supports)
+		task, err := s.nextForAgent(context.Background(), "worker", dispatchPeer{publishers: true, proxy: supports})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,25 +45,25 @@ func TestUpdateProxyDispatchSnapshot(t *testing.T) {
 	}
 	const first, second p.UpdateProxy = "http://one:7890", "http://two:3128"
 	original := queue("app")
-	if err := s.setUpdateProxy("worker", "", first); err != nil {
+	if err := s.setUpdateProxy("worker", "", first, 1); err != nil {
 		t.Fatal(err)
 	}
 	sent := next(true)
 	if sent.ID != original.ID || sent.UpdateProxy != first {
 		t.Fatal(sent)
 	}
-	if err := s.setUpdateProxy("worker", first, second); err != nil {
+	if err := s.setUpdateProxy("worker", first, second, 1); err != nil {
 		t.Fatal(err)
 	}
 	if replay := next(true); replay.Fingerprint() != sent.Fingerprint() {
 		t.Fatal("changed retry", replay)
 	}
 	// A reconnect to legacy code must not silently run the proxied task.
-	if _, err := s.nextForAgent(context.Background(), "worker", true, false); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := s.nextForAgent(context.Background(), "worker", dispatchPeer{publishers: true}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
 	legacy := queue("app")
-	if _, err := s.nextForAgent(context.Background(), "worker", true, false); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := s.nextForAgent(context.Background(), "worker", dispatchPeer{publishers: true}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{sent.ID: "unknown", legacy.ID: "failed"} {
@@ -72,7 +72,7 @@ func TestUpdateProxyDispatchSnapshot(t *testing.T) {
 			t.Fatal(id, state, summary, err)
 		}
 	}
-	if err := s.setUpdateProxy("worker", second, ""); err != nil {
+	if err := s.setUpdateProxy("worker", second, "", 1); err != nil {
 		t.Fatal(err)
 	}
 	direct := queue("app")

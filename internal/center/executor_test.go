@@ -37,7 +37,11 @@ func TestExecutorCapabilityRefreshWithoutReconnecting(t *testing.T) {
 		{"v2", "1", inv.WorkerInstance, true}, {"v1", "0", inv.WorkerInstance, true},
 		{"v2", "0", Token(), true}, {"v2", "0", "", true}, {"v2", "0", inv.WorkerInstance, false},
 	} {
-		if err = s.saveHostStatus("node", key, p.HostStatus{}, tc.version, tc.header, tc.instance); err != nil {
+		report := componentReport{agentVersion: tc.version, executor: tc.header, instance: tc.instance}
+		if tc.header == "1" {
+			report.executorVersion, report.managed = "v5", true
+		}
+		if err = s.saveHostStatus("node", key, p.HostStatus{}, report); err != nil {
 			t.Fatal(err)
 		}
 		var raw []byte
@@ -47,6 +51,12 @@ func TestExecutorCapabilityRefreshWithoutReconnecting(t *testing.T) {
 		var current p.Inventory
 		if json.Unmarshal(raw, &current) != nil || current.Executor != tc.want || current.Running != "v2" {
 			t.Fatalf("%+v: %s", tc, raw)
+		}
+		var running string
+		if err := s.db.QueryRow(`SELECT COALESCE((SELECT json_extract(CAST(raw AS TEXT),'$.runningVersion')
+			FROM inventory WHERE node='node' AND tool=?),'')`, p.ExecutorTool).Scan(&running); err != nil ||
+			tc.want && running != "v5" || !tc.want && running != "" {
+			t.Fatalf("unexpected executor observation %+v: %q, %v", tc, running, err)
 		}
 	}
 }

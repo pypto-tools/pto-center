@@ -179,6 +179,11 @@ func (s *Store) executorTask(node, key, id string) (p.ExecutorTask, error) {
 	if err = json.Unmarshal(meta, &tool); err != nil {
 		return out, err
 	}
+	if tool.Manifest.ID == p.ExecutorTool && tool.Publisher == nil && out.Task.Tool == p.ExecutorTool &&
+		out.Task.Bundle == tool.Digest && out.Task.Version == tool.Version && out.Task.RequiresExecutor &&
+		(out.Task.Action == "update" || out.Task.Action == "rollback") {
+		return out, nil
+	}
 	if tool.Manifest.SystemActions[out.Task.Action] == "" {
 		return out, executorDenied("该任务没有系统操作")
 	}

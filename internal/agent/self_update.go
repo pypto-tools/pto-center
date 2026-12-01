@@ -10,6 +10,7 @@ import (
 	"runtime"
 
 	"github.com/pypto-tools/pto-center/internal/buildversion"
+	"github.com/pypto-tools/pto-center/internal/executorclient"
 	"github.com/pypto-tools/pto-center/internal/localfiles"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
@@ -29,6 +30,12 @@ func (a Agent) selfInventory() p.Inventory {
 	inv.WorkerInstance = a.workerInstance
 	if st, err := os.Stat(a.ExecutorSocket); err == nil {
 		inv.Executor = st.Mode()&os.ModeSocket != 0
+		if inv.Executor {
+			inv.ExecutorVersion, _ = executorclient.Version(context.Background(), a.ExecutorSocket)
+			if updater, err := os.Stat(a.UpdaterSocket); err == nil {
+				inv.ExecutorManaged = inv.ExecutorVersion != "" && updater.Mode()&os.ModeSocket != 0
+			}
+		}
 	}
 	return inv
 }

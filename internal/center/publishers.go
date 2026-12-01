@@ -112,7 +112,7 @@ var errPublisherChanged = errors.New("工具公钥已变更，请刷新后重试
 // operator's binding; retrying a previously accepted request is idempotent.
 func (s *Store) setPublisher(k p.ToolPublisher, expected string, repositoryKey bool) (PublisherInfo, error) {
 	k.Repository = strings.ToLower(k.Repository)
-	if !p.Name.MatchString(k.Tool) || k.Tool == p.CenterTool || k.Tool == p.AgentTool || !repoName.MatchString(k.Repository) ||
+	if !p.Name.MatchString(k.Tool) || p.PlatformTool(k.Tool) || !repoName.MatchString(k.Repository) ||
 		len(k.PublicKey) != ed25519.PublicKeySize || bytes.Equal(k.PublicKey, s.key) || (expected != "" && !p.Digest.MatchString(expected)) {
 		return PublisherInfo{}, errors.New("请提供业务工具 ID、GitHub owner/repository 和业务发布用 Ed25519 公钥")
 	}
@@ -159,7 +159,7 @@ func (s *Store) verifyIncoming(tx *sql.Tx, b p.Bundle, size int, check *publishe
 	if err := json.Unmarshal(b.Release.Manifest, &hint); err != nil {
 		return p.Tool{}, err
 	}
-	if hint.ID == p.AgentTool || hint.ID == p.CenterTool {
+	if p.PlatformTool(hint.ID) {
 		if check != nil {
 			return p.Tool{}, errors.New("仓库发布包不能指定平台组件")
 		}

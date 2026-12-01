@@ -113,9 +113,9 @@ func workflowProblem(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		problem(w, http.StatusNotFound, errors.New("未找到工作流或运行记录"))
-	case errors.Is(err, errWorkflowConflict):
+	case errors.Is(err, errWorkflowConflict), errors.Is(err, errNodeReplaced):
 		problem(w, http.StatusConflict, err)
-	case errors.As(err, &invalid):
+	case errors.As(err, &invalid), errors.Is(err, errInvalidRegistrations):
 		problem(w, http.StatusBadRequest, err)
 	default:
 		problem(w, http.StatusInternalServerError, errors.New("读写工作流失败"))
@@ -265,7 +265,9 @@ func (s *Server) AdminHandler() http.Handler {
 				s.mu.Lock()
 				state.CenterStatus, state.CenterStatusAt = s.hostStatus, s.hostStatusAt
 				for i := range state.Nodes {
-					_, state.Nodes[i].Online = s.peers[state.Nodes[i].Name]
+					node := &state.Nodes[i]
+					peer := s.peers[node.Name]
+					node.Online = peer != nil && peer.registration == node.Registration
 				}
 				s.mu.Unlock()
 				updates, err := s.centerUpdateInfo()
@@ -471,7 +473,11 @@ func (s *Server) AdminHandler() http.Handler {
 			}
 			plan, err := s.Store.Preview(name, viewer, in)
 			if err != nil {
-				problem(w, 400, err)
+				code := http.StatusBadRequest
+				if errors.Is(err, errNodeReplaced) {
+					code = http.StatusConflict
+				}
+				problem(w, code, err)
 				return
 			}
 			respond(w, 200, plan)
@@ -546,6 +552,12 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			}
 			respond(w, 201, map[string]string{"invite": token})
+		case "/api/delete-node":
+			if !admin {
+				http.Error(w, "administrator required", 403)
+				return
+			}
+			s.deleteNode(w, r)
 		case "/api/node-update-proxy", "/api/test-node-update-proxy":
 			if !admin {
 				http.Error(w, "administrator required", 403)
@@ -563,15 +575,16 @@ func (s *Server) AdminHandler() http.Handler {
 			}
 			var in struct {
 				Name                   string
+				Registration           int64
 				Groups, ExpectedGroups []string
 			}
 			if err := decode(w, r, &in, 128<<10); err != nil {
 				problem(w, 400, err)
 				return
 			}
-			if err := s.Store.SetGroups(in.Name, in.ExpectedGroups, in.Groups); err != nil {
+			if err := s.Store.setGroups(in.Name, in.ExpectedGroups, in.Groups, in.Registration); err != nil {
 				code := http.StatusBadRequest
-				if errors.Is(err, errGroupsChanged) {
+				if errors.Is(err, errGroupsChanged) || errors.Is(err, errNodeReplaced) {
 					code = http.StatusConflict
 				} else if errors.Is(err, sql.ErrNoRows) {
 					code = http.StatusNotFound
@@ -680,7 +693,7 @@ func (s *Server) NodeHandler() http.Handler {
 				problem(w, 400, err)
 				return
 			}
-			if err := s.Store.saveHostStatus(node, token, *status, r.Header.Get(p.AgentVersionHeader), r.Header.Get(p.ExecutorHeader), r.Header.Get(p.WorkerInstanceHeader)); err != nil {
+			if err := s.Store.saveHostStatus(node, token, *status, readComponents(r.Header)); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					http.Error(w, "invalid node credential", 403)
 				} else {
@@ -712,7 +725,7 @@ func (s *Server) NodeHandler() http.Handler {
 		}
 		if digest, ok := strings.CutPrefix(r.URL.Path, "/tool-publishers/"); ok && p.Digest.MatchString(digest) {
 			var meta []byte
-			err := s.Store.db.QueryRow("SELECT meta FROM bundles WHERE digest=? AND EXISTS(SELECT 1 FROM tasks WHERE node=? AND digest=? AND state='dispatched')", digest, node, digest).Scan(&meta)
+			err := s.Store.db.QueryRow("SELECT meta FROM bundles WHERE digest=? AND "+dispatchedBundle, digest, node, digest, p.Hash([]byte(token))).Scan(&meta)
 			var tool p.Tool
 			if err != nil || json.Unmarshal(meta, &tool) != nil || tool.Publisher == nil {
 				http.NotFound(w, r)
@@ -723,7 +736,7 @@ func (s *Server) NodeHandler() http.Handler {
 		}
 		if digest, ok := strings.CutPrefix(r.URL.Path, "/bundles/"); ok && p.Digest.MatchString(digest) {
 			var raw []byte
-			err := s.Store.db.QueryRow("SELECT raw FROM bundles WHERE digest=? AND EXISTS(SELECT 1 FROM tasks WHERE node=? AND digest=? AND state='dispatched')", digest, node, digest).Scan(&raw)
+			err := s.Store.db.QueryRow("SELECT raw FROM bundles WHERE digest=? AND "+dispatchedBundle, digest, node, digest, p.Hash([]byte(token))).Scan(&raw)
 			if err != nil {
 				http.NotFound(w, r)
 				return
@@ -735,19 +748,41 @@ func (s *Server) NodeHandler() http.Handler {
 		http.NotFound(w, r)
 	})
 }
+
+const dispatchedBundle = `EXISTS(SELECT 1 FROM tasks t JOIN nodes n ON n.name=t.node
+	WHERE t.node=? AND t.digest=? AND n.credential=? AND t.state='dispatched')`
+
 func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) {
 	inv, err := reportedAgent(r.Header)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	dispatch := dispatchPeer{credentialHash: p.Hash([]byte(key)), publishers: r.Header.Get(p.ToolPublisherHeader) == "1",
+		proxy: r.Header.Get(p.UpdateProxyHeader) == "1", executorUpdates: r.Header.Get(p.ExecutorUpdatesHeader) == "1"}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	s.mu.Lock()
-	if _, exists := s.peers[node]; exists {
+	if err := s.Store.db.QueryRowContext(ctx, nodeRegistration, node, dispatch.credentialHash).Scan(&dispatch.registration); err != nil {
+		s.mu.Unlock()
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "无法确认节点身份", http.StatusForbidden)
+		} else {
+			http.Error(w, "读取节点登记失败", http.StatusInternalServerError)
+		}
+		return
+	}
+	previous := s.peers[node]
+	if previous != nil && previous.registration == dispatch.registration {
 		s.mu.Unlock()
 		http.Error(w, "node already connected", 409)
 		return
 	}
-	peer := &nodePeer{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	if previous != nil {
+		previous.cancel()
+	}
+	peer := &nodePeer{registration: dispatch.registration, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	if r.Header.Get(p.ProxyCheckHeader) == "1" {
 		peer.checks = make(chan *nodeProxyCall, 1)
 	}
@@ -756,7 +791,9 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		delete(s.peers, node)
+		if s.peers[node] == peer {
+			delete(s.peers, node)
+		}
 		close(peer.done)
 	}()
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second}
@@ -765,14 +802,13 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 		return
 	}
 	defer ws.Close()
-	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if err := s.Store.recordAgentConnection(node, key, inv); err != nil {
 		return
 	}
 	ws.SetReadLimit(p.MaxReplyBytes)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	seen := func() { _, _ = s.Store.db.Exec("UPDATE nodes SET seen=? WHERE name=?", time.Now().Unix(), node) }
+	seen := func() {
+		_, _ = s.Store.db.ExecContext(ctx, "UPDATE nodes SET seen=? WHERE name=? AND credential=?", time.Now().Unix(), node, dispatch.credentialHash)
+	}
 	seen()
 	ws.SetReadDeadline(time.Now().Add(90 * time.Second))
 	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(90 * time.Second)); seen(); return nil })
@@ -796,12 +832,11 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	var active *p.Task
 	var checking *nodeProxyCall
 	for {
-		bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !s.Store.Auth(node, bearer) {
+		if !s.Store.Auth(node, key) {
 			return
 		}
 		if active == nil {
-			t, err := s.Store.nextForAgent(ctx, node, r.Header.Get(p.ToolPublisherHeader) == "1", r.Header.Get(p.UpdateProxyHeader) == "1")
+			t, err := s.Store.nextForAgent(ctx, node, dispatch)
 			if err == nil {
 				ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if ws.WriteJSON(t) != nil {

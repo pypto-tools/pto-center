@@ -5,7 +5,7 @@ build:
 	mkdir -p bin
 	$(GO) build -o bin/pto-center ./cmd/pto-center
 	$(GO) build $(if $(AGENT_VERSION),-ldflags '-X github.com/pypto-tools/pto-center/internal/agent.BuildVersion=$(AGENT_VERSION)') -o bin/pto-agent ./cmd/pto-agent
-	$(GO) build -o bin/pto-executor ./cmd/pto-executor
+	$(GO) build $(if $(AGENT_VERSION),-ldflags '-X github.com/pypto-tools/pto-center/internal/buildversion.Release=$(AGENT_VERSION)') -o bin/pto-executor ./cmd/pto-executor
 
 test:
 	$(GO) test ./...

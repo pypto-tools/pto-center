@@ -11,10 +11,12 @@ import (
 )
 
 type nodePeer struct {
-	wake    chan struct{}
-	done    chan struct{}
-	checks  chan *nodeProxyCall // nil for Agents without proxy diagnostics
-	testing sync.Mutex
+	registration int64
+	cancel       context.CancelFunc
+	wake         chan struct{}
+	done         chan struct{}
+	checks       chan *nodeProxyCall // nil for Agents without proxy diagnostics
+	testing      sync.Mutex
 }
 
 type nodeProxyCall struct {
@@ -25,8 +27,9 @@ type nodeProxyCall struct {
 
 func (s *Server) testNodeProxy(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name  string         `json:"name"`
-		Proxy *p.UpdateProxy `json:"proxy"`
+		Name         string         `json:"name"`
+		Registration int64          `json:"registration"`
+		Proxy        *p.UpdateProxy `json:"proxy"`
 	}
 	if err := decode(w, r, &in, 2048); err != nil {
 		problem(w, 400, err)
@@ -45,6 +48,10 @@ func (s *Server) testNodeProxy(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if peer == nil {
 		problem(w, 409, errors.New("节点未在线，请在 Agent 连回 Center 后测试"))
+		return
+	}
+	if in.Registration != 0 && peer.registration != in.Registration {
+		problem(w, http.StatusConflict, errNodeReplaced)
 		return
 	}
 	if peer.checks == nil {

@@ -55,7 +55,7 @@ func (s *Server) releaseAsset(ctx context.Context, repo string, asset githubAsse
 	return s.githubDownload(ctx, "https://api.github.com/repos/"+repo+"/releases/assets/"+strconv.FormatInt(asset.ID, 10), "application/octet-stream", limit, true)
 }
 
-// Register the two artifacts of one published platform version atomically.
+// Register the available platform components of one published platform version atomically.
 // Downloading and registering a release never dispatches an update.
 func (s *Server) syncPlatformRelease(ctx context.Context) ([]p.Tool, error) {
 	s.syncMu.Lock()
@@ -67,7 +67,18 @@ func (s *Server) syncPlatformRelease(ctx context.Context) ([]p.Tool, error) {
 	}
 	var tools []p.Tool
 	var files [][]byte
-	for _, name := range []string{p.CenterTool, p.AgentTool} {
+	components := []string{p.CenterTool, p.AgentTool}
+	if p.ReleaseDirection("v0.3.2", release.Tag) == "update" {
+		components = append(components, p.ExecutorTool)
+	} else {
+		for _, a := range release.Assets {
+			if a.Name == p.ExecutorTool+"-"+release.Tag+".json" {
+				components = append(components, p.ExecutorTool)
+				break
+			}
+		}
+	}
+	for _, name := range components {
 		asset, err := release.asset(name)
 		if err != nil {
 			return nil, err

@@ -29,6 +29,7 @@ make demo
 | 为自己的服务发布新版本，决定哪些变更需要重新发包 | [受管服务发包准则](docs/tool-integration.md#受管服务发包准则) |
 | 为工具生成发布密钥，由 GitHub Actions 独立发包 | [接入工具仓库](docs/tool-integration.md#从-github-actions-独立发版) · [发布工作流模板](internal/center/tool-release.yml) |
 | 登记签名包并同步 GitHub 上的新版本 | [生成和注册工具包](docs/running.md#生成和注册工具包) |
+| 从网页升级节点 root 执行器，核实版本或回退 | [执行器网页升级与旧节点迁移](docs/running.md#在网页升级节点执行器) |
 | 查看 Agent 版本记录、分批自升级或回退 | [管理 Agent 自身的版本](docs/running.md#管理-agent-自身的版本) |
 
 NetBird 试点已验证示例工具的顺序安装、离线排队、重复运行，以及两种 Linux 架构的 Agent 自升级。`pto-system-doctor` 可以管理两项配置，`npu-taskqueue` 可以查询队列和用量。两者都还需要实现 `install` 才能加入新机安装工作流。[首批工具](docs/running.md#首批工具) · [试点验证](docs/running.md#试点验证)

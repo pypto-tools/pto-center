@@ -10,12 +10,15 @@ import (
 
 var errUpdateProxyChanged = errors.New("这台主机的更新代理已被修改，请重新打开设置")
 
-func (s *Store) setUpdateProxy(node string, expected, proxy p.UpdateProxy) error {
+func (s *Store) setUpdateProxy(node string, expected, proxy p.UpdateProxy, registration int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := checkRegistration(tx, node, registration); err != nil {
+		return err
+	}
 	var current p.UpdateProxy
 	if err := tx.QueryRow(`SELECT COALESCE(px.url,'') FROM nodes LEFT JOIN node_update_proxies px ON px.node=nodes.name
 		WHERE nodes.name=?`, node).Scan(&current); err != nil {
@@ -38,9 +41,10 @@ func (s *Store) setUpdateProxy(node string, expected, proxy p.UpdateProxy) error
 
 func (s *Server) editUpdateProxy(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name     string         `json:"name"`
-		Expected *p.UpdateProxy `json:"expected"`
-		Proxy    *p.UpdateProxy `json:"proxy"`
+		Name         string         `json:"name"`
+		Registration int64          `json:"registration"`
+		Expected     *p.UpdateProxy `json:"expected"`
+		Proxy        *p.UpdateProxy `json:"proxy"`
 	}
 	if err := decode(w, r, &in, 4096); err != nil {
 		problem(w, 400, err)
@@ -54,11 +58,11 @@ func (s *Server) editUpdateProxy(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, err)
 		return
 	}
-	err := s.Store.setUpdateProxy(in.Name, *in.Expected, *in.Proxy)
+	err := s.Store.setUpdateProxy(in.Name, *in.Expected, *in.Proxy, in.Registration)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		problem(w, 404, errors.New("找不到这台主机"))
-	case errors.Is(err, errUpdateProxyChanged):
+	case errors.Is(err, errUpdateProxyChanged), errors.Is(err, errNodeReplaced):
 		problem(w, 409, err)
 	case err != nil:
 		problem(w, 500, err)
