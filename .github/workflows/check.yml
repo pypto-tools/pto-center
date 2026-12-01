@@ -44,5 +44,6 @@ jobs:
           sudo chown root:root /opt
           sudo chmod go-w /opt
           stat -c '%A %U:%G %n' /opt
+          go build -ldflags '-s -w -X github.com/pypto-tools/pto-center/internal/buildversion.Release=v0.0.1-systemd-test' -o "$RUNNER_TEMP/pto-executor-candidate" ./cmd/pto-executor
           go test -c -o "$RUNNER_TEMP/pto-systemd.test" ./tests
-          sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" AGENT_VERSION="$AGENT_VERSION" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v
+          sudo env PTO_DISPOSABLE_SYSTEMD_BIN="$PWD/bin" PTO_EXECUTOR_CANDIDATE="$RUNNER_TEMP/pto-executor-candidate" AGENT_VERSION="$AGENT_VERSION" "$RUNNER_TEMP/pto-systemd.test" -test.run '^TestNodeExecutorOnSystemd$' -test.v

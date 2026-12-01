@@ -25,6 +25,7 @@ type RolloutMember struct {
 	Node     string `json:"node"`
 	Stage    int    `json:"stage"`
 	Shared   bool   `json:"shared,omitempty"`
+	Removed  bool   `json:"removed,omitempty"`
 	Excluded string `json:"excluded,omitempty"` // fixed in the initial preview
 	Blocked  string `json:"blocked,omitempty"`  // current eligibility of a waiting target
 	Task     string `json:"task,omitempty"`
@@ -75,13 +76,13 @@ func (s *Store) listRollouts() ([]RolloutInfo, error) {
 	return out, rows.Err()
 }
 
-func updateStatus(enrolled bool, raw []byte, version string, platforms []string) (reason string, atTarget bool, err error) {
+func updateStatus(enrolled bool, raw []byte, tool, version string, platforms []string) (reason string, atTarget bool, err error) {
 	if !enrolled {
 		return "未接入", false, nil
 	}
 	if len(raw) == 0 {
 		if platforms != nil {
-			return agentTargetReason(nil, platforms, "update"), false, nil
+			return componentTargetReason(tool, nil, platforms, "update"), false, nil
 		}
 		return "尚无工具盘点", false, nil
 	}
@@ -101,7 +102,7 @@ func updateStatus(enrolled bool, raw []byte, version string, platforms []string)
 		return reason, atTarget, nil
 	}
 	if platforms != nil {
-		return agentTargetReason(&inv, platforms, "update"), atTarget, nil
+		return componentTargetReason(tool, &inv, platforms, "update"), atTarget, nil
 	}
 	if inv.Capabilities != nil && !slices.Contains(inv.Capabilities, "update") {
 		return "本机不支持更新", atTarget, nil
@@ -130,9 +131,10 @@ func loadRollout(tx *sql.Tx, id string) (Rollout, error) {
 	rows, err := tx.Query(`SELECT m.node,m.stage,m.shared,m.excluded,COALESCE(m.task,''),COALESCE(m.proof,''),
 		CASE WHEN t.state='dispatched' AND json_extract(CAST(t.result AS TEXT),'$.status')='progress' THEN 'progress'
 		     ELSE COALESCE(t.state,'waiting') END,
-		COALESCE(json_extract(CAST(t.result AS TEXT),'$.summary'),''),n.credential<>'',i.raw
-		FROM rollout_members m JOIN nodes n ON n.name=m.node LEFT JOIN tasks t ON t.id=m.task
-		LEFT JOIN inventory i ON i.node=m.node AND i.tool=? WHERE m.rollout=? ORDER BY m.node`, r.Tool, id)
+		COALESCE(json_extract(CAST(t.result AS TEXT),'$.summary'),''),COALESCE(n.credential<>'',0),i.raw,d.node IS NOT NULL
+		FROM rollout_members m LEFT JOIN removed_rollout_members d ON d.rollout=m.rollout AND d.node=m.node
+		LEFT JOIN nodes n ON n.name=m.node AND d.node IS NULL LEFT JOIN tasks t ON t.id=m.task
+		LEFT JOIN inventory i ON i.node=n.name AND i.tool=? WHERE m.rollout=? ORDER BY m.node`, r.Tool, id)
 	if err != nil {
 		return r, err
 	}
@@ -142,15 +144,21 @@ func loadRollout(tx *sql.Tx, id string) (Rollout, error) {
 		var m RolloutMember
 		var raw []byte
 		var enrolled bool
-		if err = rows.Scan(&m.Node, &m.Stage, &m.Shared, &m.Excluded, &m.Task, &m.Proof, &m.State, &m.Summary, &enrolled, &raw); err != nil {
+		if err = rows.Scan(&m.Node, &m.Stage, &m.Shared, &m.Excluded, &m.Task, &m.Proof, &m.State, &m.Summary, &enrolled, &raw, &m.Removed); err != nil {
 			return r, err
 		}
-		reason, atTarget, err := updateStatus(enrolled, raw, r.Version, platforms)
+		reason, atTarget, err := updateStatus(enrolled, raw, r.Tool, r.Version, platforms)
 		if err != nil {
 			return r, err
 		}
 		m.AtTarget = atTarget
 		switch {
+		case m.Removed:
+			if m.Task == "" {
+				m.State = "excluded"
+			} else if m.Stage == 1 {
+				first++ // Removing a canary cannot stand in for its live version proof.
+			}
 		case m.Excluded != "":
 			m.State = "excluded"
 		case m.Stage == 1:
@@ -211,7 +219,7 @@ func initialRollout(tx *sql.Tx, request RolloutRequest, id string) (Rollout, err
 		}
 		m.Shared = first && next
 		m.State = "waiting"
-		if m.Excluded, m.AtTarget, err = updateStatus(enrolled, raw, r.Version, platforms); err != nil {
+		if m.Excluded, m.AtTarget, err = updateStatus(enrolled, raw, r.Tool, r.Version, platforms); err != nil {
 			return r, err
 		}
 		if m.Excluded != "" {
@@ -297,7 +305,7 @@ func claimRollout(tx *sql.Tx, plan Plan) error {
 			ON i.node=nodes.name AND i.tool=? WHERE name=?`, task.Tool, task.Node).Scan(&enrolled, &raw); err != nil {
 			return err
 		}
-		reason, _, err := updateStatus(enrolled, raw, task.Version, nil)
+		reason, _, err := updateStatus(enrolled, raw, task.Tool, task.Version, nil)
 		if err != nil {
 			return err
 		}
@@ -332,7 +340,7 @@ func recordRolloutProof(tx *sql.Tx, t p.Task, r p.Reply) error {
 	// A later probe of this exact release can verify a host after manual
 	// activation or recovery. Keep the original task and receipt for the operator.
 	if t.Action == "probe" && r.Result.Status == "succeeded" {
-		_, err := tx.Exec(`UPDATE rollout_members SET proof=? WHERE node=? AND proof IS NULL
+		_, err := tx.Exec(`UPDATE rollout_members SET proof=? WHERE node=? AND proof IS NULL AND excluded=''
 			AND rollout IN (SELECT id FROM rollouts WHERE bundle=?)
 			AND task IN (SELECT id FROM tasks WHERE node=? AND state NOT IN ('queued','dispatched')
 			AND seq < (SELECT seq FROM tasks WHERE id=?))`, t.ID, t.Node, t.Bundle, t.Node, t.ID)

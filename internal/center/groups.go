@@ -68,6 +68,10 @@ func (s *Store) Invite(name string, groups ...string) (string, error) {
 }
 
 func (s *Store) SetGroups(name string, expected, groups []string) error {
+	return s.setGroups(name, expected, groups, 0)
+}
+
+func (s *Store) setGroups(name string, expected, groups []string, registration int64) error {
 	if expected == nil || groups == nil {
 		return errors.New("请提供原分组和新分组列表")
 	}
@@ -76,6 +80,9 @@ func (s *Store) SetGroups(name string, expected, groups []string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := checkRegistration(tx, name, registration); err != nil {
+		return err
+	}
 	var raw []byte
 	if err := tx.QueryRow("SELECT "+nodeGroupsJSON+" FROM nodes WHERE name=?", name).Scan(&raw); err != nil {
 		return err

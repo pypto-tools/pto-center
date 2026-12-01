@@ -35,8 +35,14 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	}
 	const maintenanceUnit = "/etc/systemd/system/pto-maint-demo-managed-custom.restart@.service"
 	const proxyDropin = "pto-maint-.service.d/80-pto-update-proxy.conf"
+	updateUnits := []string{"pto-executor-update.socket", "pto-executor-update.path", "pto-executor-update.service"}
+	for _, name := range updateUnits {
+		if _, err := os.Lstat(filepath.Join("/etc/systemd/system", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("requires an unused unit: %s", name)
+		}
+	}
 	for _, path := range []string{"/home/pypto-tools/pto-agent", "/opt/pto-managed", "/var/lib/pto-executor", "/run/pto-executor.sock",
-		maintenanceUnit, "/etc/systemd/system/" + proxyDropin,
+		"/run/pto-executor-update.sock", maintenanceUnit, "/etc/systemd/system/" + proxyDropin,
 		"/etc/systemd/system/pto-agent.service", "/etc/systemd/system/pto-executor.service", "/etc/systemd/system/pto-executor.socket", "/etc/systemd/system/pto-managed@.service"} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("requires an unused path: %s", path)
@@ -55,12 +61,12 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := exec.Command("journalctl", "--no-pager", "-n", "50", "-u", "pto-agent", "-u", "pto-executor", "-u", unit).CombinedOutput()
+			out, _ := exec.Command("journalctl", "--no-pager", "-n", "80", "-u", "pto-agent", "-u", "pto-executor", "-u", "pto-executor-update", "-u", unit).CombinedOutput()
 			t.Logf("systemd: %s", out)
 		}
 		// All files and accounts belong to the disposable VM. Stop its test
 		// services before closing the ephemeral Center and dropping its identity.
-		for _, name := range []string{"pto-agent.service", unit, "pto-executor.socket", "pto-executor.service"} {
+		for _, name := range []string{"pto-agent.service", unit, "pto-executor-update.path", "pto-executor-update.socket", "pto-executor-update.service", "pto-executor.socket", "pto-executor.service"} {
 			exec.Command("systemctl", "stop", name).Run()
 		}
 	})
@@ -77,7 +83,7 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 		"center-ca.pem":               pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: l.nodes.Certificate().Raw}),
 		"release.pub":                 []byte(base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))),
 		"pto-agent-" + runtime.GOARCH: read(filepath.Join(bin, "pto-agent")), "pto-executor-" + runtime.GOARCH: read(filepath.Join(bin, "pto-executor"))}
-	for _, name := range []string{"pto-agent.service", "pto-executor.service", "pto-executor.socket", "pto-managed@.service"} {
+	for _, name := range append([]string{"pto-agent.service", "pto-executor.service", "pto-executor.socket", "pto-managed@.service"}, updateUnits...) {
 		assets[name] = read(filepath.Join(repo, "deploy", name))
 	}
 	assets[filepath.Base(proxyDropin)] = read(filepath.Join(repo, "deploy", proxyDropin))
@@ -122,7 +128,7 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	l.until(func(s center.State) bool {
 		for _, o := range s.Inventory {
 			if o.Node == node && o.Tool == p.AgentTool {
-				return o.Executor && o.Running == expectedVersion
+				return o.Executor && o.ExecutorManaged && o.ExecutorVersion == expectedVersion && o.Running == expectedVersion
 			}
 		}
 		return false
@@ -206,4 +212,32 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 		t.Fatal(code)
 	}
 	l.run(native, "custom.restart", nodes, nil, nil, "succeeded")
+
+	// Drive the independent root updater via the same signed task and real
+	// socket-activated processes used by the web console.
+	units := executorUnits(t, filepath.Join(repo, "deploy"))
+	base := "/home/pypto-tools/pto-agent"
+	original := assets["pto-executor-"+runtime.GOARCH]
+	old := l.executorRelease(expectedVersion, original, units)
+	candidate := read(os.Getenv("PTO_EXECUTOR_CANDIDATE"))
+	units["pto-executor.service"] = append(units["pto-executor.service"], []byte("\n# candidate unit\n")...)
+	newer := l.executorRelease("v0.0.1-systemd-test", candidate, units)
+	wrong := l.executorRelease("v0.0.2-systemd-test", candidate, units)
+	agentInvocation := manager("show", "--property=InvocationID", "--value", "pto-agent.service")
+	l.run(newer, "update", nodes, nil, nil, "succeeded")
+	if effectiveUID("pto-executor-update.service") != 0 || p.Hash(read("/etc/systemd/system/pto-executor.service")) != p.Hash(units["pto-executor.service"]) {
+		t.Fatal("independent updater failed to activate the signed unit")
+	}
+	result := l.run(wrong, "update", nodes, nil, nil, "failed")
+	if !strings.Contains(result[0].Result.Summary, "已恢复 "+newer.Version) {
+		t.Fatal("missing automatic rollback receipt", result[0].Result)
+	}
+	l.run(old, "rollback", nodes, nil, nil, "succeeded")
+	l.run(old, "probe", nodes, nil, nil, "succeeded")
+	if manager("is-active", "pto-executor.socket") != "active" || p.Hash(read(filepath.Join(base, "app/pto-executor"))) != p.Hash(original) ||
+		p.Hash(read(filepath.Join(base, "app/pto-executor-updater"))) != p.Hash(original) ||
+		p.Hash(read("/etc/systemd/system/pto-executor.service")) != p.Hash(assets["pto-executor.service"]) ||
+		agentInvocation != manager("show", "--property=InvocationID", "--value", "pto-agent.service") {
+		t.Fatal("rollback did not restore the executor and preserve the Agent and bootstrap")
+	}
 }

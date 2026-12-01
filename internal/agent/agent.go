@@ -37,6 +37,7 @@ type Agent struct {
 	Timeout                 time.Duration
 	UpgradeTimeout          time.Duration
 	ExecutorSocket          string
+	UpdaterSocket           string
 	managed                 bool
 	runningBundle           string
 	workerInstance          string
@@ -173,12 +174,17 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	h.Set(p.AgentVersionHeader, inv.Running)
 	h.Set(p.WorkerInstanceHeader, a.workerInstance)
 	h.Set(p.AgentPlatformHeader, inv.Platform)
+	h.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
+	if inv.ExecutorManaged {
+		h.Set(p.ExecutorManagedHeader, "1")
+	}
 	if inv.Executor {
 		h.Set(p.ExecutorHeader, "1")
 	}
 	h.Set(p.ToolPublisherHeader, "1")
 	h.Set(p.UpdateProxyHeader, "1")
 	h.Set(p.ProxyCheckHeader, "1")
+	h.Set(p.ExecutorUpdatesHeader, "1")
 	if a.managed {
 		h.Set(p.AgentManagedHeader, "1")
 	}
@@ -320,7 +326,7 @@ func (a Agent) load(ctx context.Context, key string, t p.Task) (p.Tool, p.Releas
 	}
 	var tool p.Tool
 	if t.RepositorySigned {
-		if t.Tool == p.CenterTool || t.Tool == p.AgentTool {
+		if p.PlatformTool(t.Tool) {
 			return tool, b.Release, errors.New("平台更新需要本机信任的发布密钥")
 		}
 		rawKey, err := a.getTaskResource(ctx, key, "/tool-publishers/"+digest, 2048)
@@ -386,6 +392,9 @@ func (a Agent) handle(ctx context.Context, key string, t p.Task, emit func(p.Res
 	}
 	if !p.Digest.MatchString(t.ID) || t.Node != a.Name {
 		return reply, errors.New("misaddressed or invalid task")
+	}
+	if t.Tool == p.ExecutorTool {
+		return a.handleExecutor(ctx, key, t, emit), nil
 	}
 	if t.Tool == p.CenterTool {
 		return fail(errors.New("中心版本由中心机执行器负责"))

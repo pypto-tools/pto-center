@@ -76,11 +76,12 @@ func (m Manifest) Action(id string) (Action, bool) {
 }
 
 type Release struct {
-	Manifest json.RawMessage `json:"manifest"`
-	Version  string          `json:"version"`
-	Schema   Values          `json:"configSchema,omitempty"`
-	Adapter  []byte          `json:"adapter"`
-	Payload  []byte          `json:"payload,omitempty"`
+	Manifest      json.RawMessage   `json:"manifest"`
+	Version       string            `json:"version"`
+	Schema        Values            `json:"configSchema,omitempty"`
+	Adapter       []byte            `json:"adapter"`
+	Payload       []byte            `json:"payload,omitempty"`
+	ExecutorUnits map[string][]byte `json:"executorUnits,omitempty"`
 }
 type Bundle struct {
 	Release   Release `json:"release"`
@@ -106,7 +107,7 @@ type ToolPublisher struct {
 const ToolPublisherHeader = "X-PTO-Tool-Publishers"
 
 func (k ToolPublisher) Verify(b Bundle) (Tool, error) {
-	if !Name.MatchString(k.Tool) || k.Tool == AgentTool || k.Tool == CenterTool {
+	if !Name.MatchString(k.Tool) || PlatformTool(k.Tool) {
 		return Tool{}, errors.New("平台组件不能使用工具发布密钥")
 	}
 	tool, err := b.Verify(k.PublicKey)
@@ -277,7 +278,7 @@ func (r Release) Inspect() (Tool, error) {
 	}
 	for action, op := range m.SystemActions {
 		a, ok := m.Action(action)
-		if !ok || a.Effect != "change" || m.ID == AgentTool || m.ID == CenterTool {
+		if !ok || a.Effect != "change" || PlatformTool(m.ID) {
 			return Tool{}, fmt.Errorf("systemActions requires a declared business tool change action: %s", action)
 		}
 		switch op {
@@ -315,8 +316,11 @@ func (r Release) Inspect() (Tool, error) {
 		return Tool{}, err
 	}
 	tool := Tool{Manifest: m, Version: r.Version, Schema: r.Schema, Digest: Hash(b)}
+	if err := validateExecutorUnits(m.ID, r.ExecutorUnits); err != nil {
+		return Tool{}, err
+	}
 	limit := MaxBundle
-	if m.ID == AgentTool || m.ID == CenterTool {
+	if PlatformTool(m.ID) {
 		limit = MaxAgentBundle
 		if !bytes.Equal(r.Adapter, []byte(agentFallback)) || m.Adapter != "builtin/"+strings.TrimPrefix(m.ID, "pto-") ||
 			m.Source.Repository != "pypto-tools/pto-center" || !slices.Equal(m.Capabilities, []string{"probe", "update", "rollback"}) ||
@@ -364,6 +368,8 @@ type Task struct {
 type Inventory struct {
 	Presence          string   `json:"presence"`
 	Executor          bool     `json:"executor,omitempty"`
+	ExecutorVersion   string   `json:"executorVersion,omitempty"`
+	ExecutorManaged   bool     `json:"executorManaged,omitempty"`
 	WorkerInstance    string   `json:"workerInstance,omitempty"`
 	Platform          string   `json:"platform,omitempty"`
 	Installed         string   `json:"installedVersion,omitempty"`

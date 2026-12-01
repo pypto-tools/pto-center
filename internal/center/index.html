@@ -97,7 +97,10 @@
       </section>
       <section id="hosts" aria-labelledby="hosts-title" hidden>
         <div class="page-head"><h1 id="hosts-title">主机清单</h1>
-          <a id="host-back" href="#hosts" class="text-link" hidden>返回主机清单</a>
+          <div class="panel-actions" id="host-detail-actions" hidden>
+            <a id="host-back" href="#hosts" class="text-link">返回主机清单</a>
+            <button id="host-delete" class="danger" type="button" hidden>删除节点</button>
+          </div>
           <div id="host-directory-actions"><button id="host-invite" class="primary admin" hidden>注册节点</button></div>
         </div>
         <div class="panel" id="host-directory">
@@ -110,6 +113,15 @@
           <div class="scroll"><table id="matrix"></table></div>
           <p class="empty" id="fleet-empty" hidden></p>
         </div>
+        <section class="panel" id="host-components" aria-labelledby="host-components-title" hidden>
+          <div class="panel-head"><h2 id="host-components-title">节点组件</h2><span class="subtle" id="host-component-versions"></span></div>
+          <div class="picker" id="host-executor-controls">
+            <label for="host-executor-target">执行器目标版本</label><select id="host-executor-target"></select>
+            <button id="host-executor-upgrade" class="primary">升级执行器</button>
+            <button id="host-executor-rollback">回退执行器</button>
+          </div>
+          <p class="subtle" id="host-executor-status"></p>
+        </section>
         <section class="panel" id="host-update-proxy" aria-labelledby="host-proxy-title" hidden>
           <div class="panel-head"><h2 id="host-proxy-title">更新代理</h2>
             <span id="host-proxy-value" class="subtle"></span>

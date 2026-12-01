@@ -151,7 +151,7 @@ func TestAgentDirectionAcrossSelectionAndDispatch(t *testing.T) {
 		t.Fatal(state.Tasks, err)
 	}
 	// The node can upgrade its Agent over NetBird to gain proxy support.
-	if err := s.setUpdateProxy("older", "", "http://127.0.0.1:7890"); err != nil {
+	if err := s.setUpdateProxy("older", "", "http://127.0.0.1:7890", 1); err != nil {
 		t.Fatal(err)
 	}
 	report("older", "v0.2.2")
@@ -162,7 +162,7 @@ func TestAgentDirectionAcrossSelectionAndDispatch(t *testing.T) {
 	if _, err := s.Publish("admin", plan.ID); err != nil {
 		t.Fatal(err)
 	}
-	if task, err := s.nextForAgent(context.Background(), "older", true, false); err != nil || task.ID != plan.Tasks[0].ID || task.UpdateProxy != "" {
+	if task, err := s.nextForAgent(context.Background(), "older", dispatchPeer{publishers: true}); err != nil || task.ID != plan.Tasks[0].ID || task.UpdateProxy != "" {
 		t.Fatal(task, err)
 	}
 }

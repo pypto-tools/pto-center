@@ -35,7 +35,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: pto-center --version | init | keygen | validate | pack | pack-agent | pack-center | sign-checksums | register | invite | revoke | serve")
+		return errors.New("usage: pto-center --version | init | keygen | validate | pack | pack-agent | pack-center | pack-executor | sign-checksums | register | invite | revoke | serve")
 	}
 	cmd := args[0]
 	if len(args) == 1 && (cmd == "--version" || cmd == "version") {
@@ -92,10 +92,10 @@ func run(args []string) error {
 			return err
 		}
 		return f.Create(filepath.Join(path, "release.pub"), []byte(base64.StdEncoding.EncodeToString(public)+"\n"), 0644)
-	case "validate", "pack", "pack-agent", "pack-center":
+	case "validate", "pack", "pack-agent", "pack-center", "pack-executor":
 		var r p.Release
 		var err error
-		if cmd == "pack-agent" || cmd == "pack-center" {
+		if cmd == "pack-agent" || cmd == "pack-center" || cmd == "pack-executor" {
 			var binaries [][]byte
 			for _, path := range binaryFiles {
 				b, err := f.ReadLimit(path, p.MaxAgentBinary)
@@ -104,7 +104,17 @@ func run(args []string) error {
 				}
 				binaries = append(binaries, b)
 			}
-			if cmd == "pack-center" {
+			if cmd == "pack-executor" {
+				units := map[string][]byte{}
+				for _, name := range p.ExecutorUnitNames() {
+					data, readErr := f.ReadLimit(filepath.Join(*dir, name), p.MaxExecutorUnit)
+					if readErr != nil {
+						return readErr
+					}
+					units[name] = data
+				}
+				r, err = p.NewExecutorRelease(*version, binaries, units)
+			} else if cmd == "pack-center" {
 				r, err = p.NewCenterRelease(*version, binaries)
 			} else {
 				r, err = p.NewAgentRelease(*version, binaries)

@@ -14,8 +14,27 @@ import (
 
 var errTaskTarget = errors.New("目标主机不可用")
 
+type componentReport struct {
+	agentVersion, instance, executor, executorVersion string
+	managed                                           bool
+}
+
+func readComponents(h http.Header) componentReport {
+	return componentReport{agentVersion: h.Get(p.AgentVersionHeader), instance: h.Get(p.WorkerInstanceHeader),
+		executor: h.Get(p.ExecutorHeader), executorVersion: h.Get(p.ExecutorVersionHeader), managed: h.Get(p.ExecutorManagedHeader) == "1"}
+}
+
+func (r componentReport) apply(inv *p.Inventory) error {
+	if r.executorVersion != "" && (r.executor != "1" || !p.Version.MatchString(r.executorVersion)) || r.managed && r.executorVersion == "" {
+		return errors.New("invalid executor identity")
+	}
+	inv.Executor, inv.ExecutorVersion, inv.ExecutorManaged = r.executor == "1", r.executorVersion, r.managed
+	return nil
+}
+
 func reportedAgent(h http.Header) (*p.Inventory, error) {
-	version, platform, managed := h.Get(p.AgentVersionHeader), h.Get(p.AgentPlatformHeader), h.Get(p.AgentManagedHeader)
+	report := readComponents(h)
+	version, platform, managed := report.agentVersion, h.Get(p.AgentPlatformHeader), h.Get(p.AgentManagedHeader)
 	if version == "" && platform == "" && managed == "" {
 		return nil, nil
 	}
@@ -23,11 +42,13 @@ func reportedAgent(h http.Header) (*p.Inventory, error) {
 		return nil, errors.New("invalid agent identity")
 	}
 	inv := p.AgentInventory(version, platform, managed == "1")
-	inv.WorkerInstance = h.Get(p.WorkerInstanceHeader)
+	inv.WorkerInstance = report.instance
 	if inv.WorkerInstance != "" && !p.Digest.MatchString(inv.WorkerInstance) {
 		return nil, errors.New("invalid agent worker instance")
 	}
-	inv.Executor = h.Get(p.ExecutorHeader) == "1"
+	if err := report.apply(&inv); err != nil {
+		return nil, err
+	}
 	return &inv, nil
 }
 
@@ -47,6 +68,20 @@ func toolObservation(tx *sql.Tx, node, tool string) (*p.Inventory, error) {
 	var inv p.Inventory
 	err = json.Unmarshal(raw, &inv)
 	return &inv, err
+}
+
+func recordExecutorObservation(tx *sql.Tx, node string, agent *p.Inventory) error {
+	if agent == nil || agent.ExecutorVersion == "" {
+		_, err := tx.Exec("DELETE FROM inventory WHERE node=? AND tool=?", node, p.ExecutorTool)
+		return err
+	}
+	inv := p.AgentInventory(agent.ExecutorVersion, agent.Platform, agent.ExecutorManaged)
+	raw, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO inventory(node,tool,raw,seen) VALUES(?,?,?,?)", node, p.ExecutorTool, raw, time.Now().Unix())
+	return err
 }
 
 func (s *Store) recordAgentConnection(node, key string, inv *p.Inventory) error {
@@ -83,6 +118,9 @@ func (s *Store) recordAgentConnection(node, key string, inv *p.Inventory) error 
 	if err != nil {
 		return err
 	}
+	if err = recordExecutorObservation(tx, node, inv); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -110,7 +148,7 @@ func (s *Store) agentVersions(node string) ([]agentVersion, error) {
 }
 
 func agentPlatforms(tx *sql.Tx, tool, digest string) ([]string, error) {
-	if tool != p.AgentTool {
+	if tool != p.AgentTool && tool != p.ExecutorTool {
 		return nil, nil
 	}
 	var raw []byte
@@ -122,12 +160,15 @@ func agentPlatforms(tx *sql.Tx, tool, digest string) ([]string, error) {
 		return nil, err
 	}
 	if len(t.Platforms) == 0 {
-		return nil, fmt.Errorf("%w：需要原生 pto-agent 发布包", errTaskTarget)
+		return nil, fmt.Errorf("%w：需要原生 %s 发布包", errTaskTarget, tool)
 	}
 	return t.Platforms, nil
 }
 
-func agentTargetReason(inv *p.Inventory, platforms []string, action string) string {
+func componentTargetReason(tool string, inv *p.Inventory, platforms []string, action string) string {
+	if tool == p.ExecutorTool && (inv == nil || inv.Running == "" || action != "probe" && !slices.Contains(inv.Capabilities, action)) {
+		return "请先升级 Agent 并用新版站点安装包引导执行器"
+	}
 	if inv == nil || inv.Platform == "" {
 		return "Agent 尚未上报版本，需要先部署支持自管理的基础版"
 	}
@@ -144,19 +185,19 @@ func agentTargetReason(inv *p.Inventory, platforms []string, action string) stri
 }
 
 func checkTaskTarget(tx *sql.Tx, t p.Task) error {
-	if t.Tool != p.AgentTool && t.Action != "update" && t.Action != "rollback" {
+	if t.Tool != p.AgentTool && t.Tool != p.ExecutorTool && t.Action != "update" && t.Action != "rollback" {
 		return nil
 	}
 	inv, err := toolObservation(tx, t.Node, t.Tool)
 	if err != nil {
 		return err
 	}
-	if t.Tool == p.AgentTool {
+	if t.Tool == p.AgentTool || t.Tool == p.ExecutorTool {
 		platforms, err := agentPlatforms(tx, t.Tool, t.Bundle)
 		if err != nil {
 			return err
 		}
-		if reason := agentTargetReason(inv, platforms, t.Action); reason != "" {
+		if reason := componentTargetReason(t.Tool, inv, platforms, t.Action); reason != "" {
 			return fmt.Errorf("%w，%s：%s", errTaskTarget, t.Node, reason)
 		}
 	}

@@ -33,7 +33,11 @@ func main() {
 		fmt.Println(buildversion.Current())
 		return
 	}
-	if err := run(); err != nil {
+	updating := len(os.Args) == 2 && os.Args[1] == "--update-service"
+	if len(os.Args) != 1 && !updating {
+		log.Fatal("unknown executor mode")
+	}
+	if err := run(updating); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -54,7 +58,7 @@ func checkPath(path string, directory bool) error {
 	}
 }
 
-func run() error {
+func run(updating bool) error {
 	if os.Geteuid() != 0 || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
 		return errors.New("请通过 pto-executor.socket 以 root 启动")
 	}
@@ -65,7 +69,11 @@ func run() error {
 		return err
 	}
 	defer listener.Close()
-	if listener.Addr().Network() != "unix" || listener.Addr().String() != "/run/pto-executor.sock" {
+	socket := "/run/pto-executor.sock"
+	if updating {
+		socket = "/run/pto-executor-update.sock"
+	}
+	if listener.Addr().Network() != "unix" || listener.Addr().String() != socket {
 		return errors.New("需要执行器本机 Unix 套接字")
 	}
 	for _, dir := range []string{"/opt", "/var/lib", config} {
@@ -123,7 +131,26 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: p.ExecutorRunLimit + p.ExecutorRecoveryLimit + 30*time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+	var service http.Handler = handler
+	var recovery <-chan struct{}
+	if updating {
+		base := filepath.Dir(config)
+		for _, dir := range []string{filepath.Join(base, "app"), "/etc/systemd/system", "/etc/systemd/system/pto-maint-.service.d"} {
+			if err := checkPath(dir, true); err != nil {
+				return err
+			}
+		}
+		updater, err := executor.NewUpdater(handler, base, "/etc/systemd/system", "/run/pto-executor.sock")
+		if err != nil {
+			return err
+		}
+		if err = updater.Recover(context.Background()); err != nil {
+			return err
+		}
+		service = updater
+		recovery = updater.RestartNeeded()
+	}
+	server := http.Server{Handler: service, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: p.ExecutorRunLimit + p.ExecutorRecoveryLimit + 30*time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	exited := make(chan error, 1)
@@ -132,9 +159,11 @@ func run() error {
 	case err := <-exited:
 		return err
 	case <-stop.Done():
-		// On a base upgrade, let in-flight system operations record their receipt.
-		drain, done := context.WithTimeout(context.Background(), p.ExecutorRunLimit+p.ExecutorRecoveryLimit+45*time.Second)
-		defer done()
-		return server.Shutdown(drain)
+	case <-recovery:
+		err = errors.New("执行器仍有待恢复事务，重新启动升级单元")
 	}
+	// Let in-flight operations record their receipt before systemd takes over.
+	drain, done := context.WithTimeout(context.Background(), p.ExecutorRunLimit+p.ExecutorRecoveryLimit+45*time.Second)
+	defer done()
+	return errors.Join(err, server.Shutdown(drain))
 }

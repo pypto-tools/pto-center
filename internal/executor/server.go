@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pypto-tools/pto-center/internal/buildversion"
 	f "github.com/pypto-tools/pto-center/internal/localfiles"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
@@ -51,12 +52,18 @@ func New(node, center string, tlsConfig *tls.Config, key ed25519.PublicKey, jour
 			return nil, errors.New("invalid native service mapping")
 		}
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}, Timeout: 15 * time.Second,
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Server{node: node, center: strings.TrimRight(center, "/"), journal: journal, client: client, key: key, host: host, operation: make(chan struct{}, 1)}, nil
 }
 
 func (s *Server) get(ctx context.Context, path, key string, limit int) ([]byte, error) {
+	timeout := 15 * time.Second
+	if limit == p.MaxAgentBundle {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", s.center+path, nil)
 	if err != nil {
 		return nil, err
@@ -78,7 +85,7 @@ func (s *Server) get(ctx context.Context, path, key string, limit int) ([]byte, 
 	return raw, err
 }
 
-func (s *Server) authorize(ctx context.Context, id, hash, key string) (p.ExecutorTask, error) {
+func (s *Server) authorizedTask(ctx context.Context, id, hash, key string) (p.ExecutorTask, error) {
 	var a p.ExecutorTask
 	raw, err := s.get(ctx, "/executor-tasks/"+id, key, p.MaxTaskBytes+4096)
 	if err != nil {
@@ -92,10 +99,18 @@ func (s *Server) authorize(ctx context.Context, id, hash, key string) (p.Executo
 		return a, err
 	}
 	if t.ID != id || t.Node != s.node || !t.RequiresExecutor || !p.Digest.MatchString(t.Bundle) || t.Fingerprint() != hash ||
-		t.Tool == p.AgentTool || t.Tool == p.CenterTool || t.RepositorySigned != (a.Publisher != nil) {
+		t.RepositorySigned != (a.Publisher != nil) {
 		return a, errors.New("系统任务与 Center 授权不一致")
 	}
 	return a, nil
+}
+
+func (s *Server) authorize(ctx context.Context, id, hash, key string) (p.ExecutorTask, error) {
+	a, err := s.authorizedTask(ctx, id, hash, key)
+	if err == nil && p.PlatformTool(a.Task.Tool) {
+		err = errors.New("平台组件需要独立升级单元")
+	}
+	return a, err
 }
 
 type receipt struct {
@@ -208,9 +223,14 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
 		w.Header().Set(p.UpdateProxyHeader, "1")
+		w.Header().Set(p.ExecutorVersionHeader, buildversion.Current())
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	serveTask(w, r, s.apply)
+}
+
+func serveTask(w http.ResponseWriter, r *http.Request, apply func(context.Context, string, string, string) p.Result) {
 	id, ok := strings.CutPrefix(r.URL.Path, "/tasks/")
 	key, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	hash := r.Header.Get("X-PTO-Task-Digest")
@@ -222,5 +242,5 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(s.apply(ctx, id, hash, key))
+	_ = json.NewEncoder(w).Encode(apply(ctx, id, hash, key))
 }

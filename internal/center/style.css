@@ -203,6 +203,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .group-entry { margin-top: .45rem; }
 .group-entry input { flex: 1; min-width: 0; }
 button.group-edit { color: var(--accent); background: transparent; min-height: 0; padding: 0; border: 0; font-size: .76rem; }
+button.danger { color: #a63032; }
+button.danger:hover:enabled { color: #841f22; }
+button.confirm-delete { color: white; background: #a63032; border-color: #a63032; }
+button.confirm-delete:hover:enabled { color: white; background: #841f22; border-color: #841f22; }
+#host-detail-actions { align-items: center; gap: 1rem; }
 .selection-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem; margin-top: .5rem; }
 .selection-links button { border: 0; background: transparent; min-height: 28px; padding: .12rem 0; color: var(--accent); font-weight: 600; font-size: .84rem; }
 .selection-links button:hover:enabled { background: transparent; text-decoration: underline; }

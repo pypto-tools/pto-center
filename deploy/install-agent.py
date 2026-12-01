@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 BASE = Path("/home/pypto-tools/pto-agent")
 UNIT = Path("/etc/systemd/system/pto-agent.service")
+EXECUTOR_PENDING = Path("/var/lib/pto-executor/update/pending.json")
 SERVICE = "pto-agent"
 TOKEN = re.compile(rb"[a-f0-9]{64}")
 
@@ -58,15 +59,18 @@ def read_invite(path):
     return value.decode("ascii")
 
 
-def verify_executor():
+def verify_executor(expected_version=None):
     conn = http.client.HTTPConnection("localhost", timeout=15)
     try:
         conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.sock.settimeout(conn.timeout)
         conn.sock.connect("/run/pto-executor.sock")
         conn.request("GET", "/ready")
-        if conn.getresponse().status != 204:
+        response = conn.getresponse()
+        if response.status != 204:
             raise ValueError("执行器未通过启动检查，请查看 pto-executor.service 日志")
+        if expected_version and response.getheader("X-PTO-Executor-Version") != expected_version:
+            raise ValueError(f"执行器进程未报告安装包版本 {expected_version}，请查看 pto-executor.service 日志")
     except (OSError, http.client.HTTPException) as err:
         raise ValueError(f"执行器启动检查失败，请查看 pto-executor.service 日志：{err}") from err
     finally:
@@ -171,6 +175,8 @@ def install(profile, assets, arch, node, invite_file, tls, add_executor=False):
 
 def provision(profile, assets, arch, node, invite_file, tls, add_executor):
     center = profile["center"]
+    if "pto-executor-" + arch in assets and os.path.lexists(EXECUTOR_PENDING):
+        raise ValueError("上次执行器网页升级尚待恢复，请启动 pto-executor-update.service 并核对结果后重试")
     config, state = BASE / "config", BASE / "state"
     for parent in (config, BASE / "app"):
         directory(parent)
@@ -202,6 +208,12 @@ def provision(profile, assets, arch, node, invite_file, tls, add_executor):
             dropin = UNIT.parent / "pto-maint-.service.d"
             directory(dropin)
             executor_files[dropin / "80-pto-update-proxy.conf"] = (assets["80-pto-update-proxy.conf"], 0o644)
+        if "pto-executor-update.socket" in assets:
+            # The independently installed bootstrap stays runnable while the
+            # managed executor executable and systemd units are being replaced.
+            executor_files[BASE / "app/pto-executor-updater"] = (assets["pto-executor-" + arch], 0o755)
+            for unit in ("pto-executor-update.socket", "pto-executor-update.path", "pto-executor-update.service"):
+                executor_files[UNIT.parent / unit] = (assets[unit], 0o644)
         files.update(executor_files)
         mapping = config / "executor-units.json"
         if not add_executor or not mapping.exists():
@@ -290,7 +302,14 @@ def provision(profile, assets, arch, node, invite_file, tls, add_executor):
         subprocess.run(["systemctl", "is-active", "--quiet", "pto-executor.socket"], check=True)
         if previous and installed != previous:
             subprocess.run(["systemctl", "try-restart", "pto-executor.service"], check=True)
-        verify_executor()
+        if "pto-executor-update.socket" in assets:
+            subprocess.run(["systemctl", "enable", "--now", "pto-executor-update.socket", "pto-executor-update.path"], check=True)
+            for unit in ("pto-executor-update.socket", "pto-executor-update.path"):
+                if unit in previous and previous[unit] != installed[unit]:
+                    subprocess.run(["systemctl", "restart", "--no-block", unit], check=True)
+            if any(previous.get(name) != installed[name] for name in ("pto-executor-updater", "pto-executor-update.service")):
+                subprocess.run(["systemctl", "try-restart", "--no-block", "pto-executor-update.service"], check=True)
+        verify_executor(profile["version"] if "pto-executor-update.socket" in assets else None)
         if installed != previous:
             replace_file(manifest, json.dumps(installed, sort_keys=True).encode(), 0o600)
     if add_executor:
@@ -327,6 +346,8 @@ def main():
                           "pto-managed@.service", "executor-units.json"])
             if "80-pto-update-proxy.conf" in profile["sha256"]:
                 names.append("80-pto-update-proxy.conf")
+            if "pto-executor-update.socket" in profile["sha256"]:
+                names.extend(["pto-executor-update.socket", "pto-executor-update.service", "pto-executor-update.path"])
         elif args.add_executor:
             raise ValueError("所选平台发行包未提供 root 执行器")
         for name in names:

@@ -68,7 +68,7 @@ jobs:
           tool=$(jq -er '.id' "$TOOL_DIR/pto-tool.json")
           repo=$(jq -er '.source.repository' "$TOOL_DIR/pto-tool.json")
           [[ $tool =~ ^[a-z][a-z0-9-]{0,62}$ && ${repo,,} == ${GITHUB_REPOSITORY,,} ]]
-          [[ $tool != pto-agent && $tool != pto-center ]]
+          [[ $tool != pto-agent && $tool != pto-center && $tool != pto-executor ]]
           [[ $GITHUB_REF_NAME =~ ^v[A-Za-z0-9._+-]{0,99}$ ]]
           asset="$tool-$GITHUB_REF_NAME.json"
           pto-center pack --dir "$TOOL_DIR" --version "$GITHUB_REF_NAME" --payload "$PTO_PAYLOAD" --signing-key "$key" --out "$RUNNER_TEMP/$asset"

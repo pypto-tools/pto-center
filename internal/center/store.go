@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +47,8 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
  CREATE TABLE IF NOT EXISTS web_sessions(digest TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS executor_grants(scope TEXT NOT NULL,group_name TEXT NOT NULL,PRIMARY KEY(scope,group_name));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, invitation TEXT NOT NULL, credential TEXT NOT NULL DEFAULT '',seen INTEGER NOT NULL DEFAULT 0,group_name TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS node_removals(node TEXT PRIMARY KEY,registration INTEGER NOT NULL,last_task_seq INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS retired_node_credentials(node TEXT NOT NULL,credential TEXT NOT NULL,PRIMARY KEY(node,credential));
  CREATE TABLE IF NOT EXISTS node_extra_groups(node TEXT NOT NULL,position INTEGER NOT NULL,label TEXT NOT NULL,PRIMARY KEY(node,position),UNIQUE(node,label));
  CREATE TABLE IF NOT EXISTS node_update_proxies(node TEXT PRIMARY KEY, url TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS host_status(node TEXT PRIMARY KEY,received INTEGER NOT NULL,raw BLOB NOT NULL);
@@ -70,6 +71,7 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
  CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,actor TEXT NOT NULL,raw BLOB NOT NULL,created INTEGER NOT NULL,published INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS rollouts(id TEXT PRIMARY KEY,bundle TEXT NOT NULL,first_group TEXT NOT NULL,next_group TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS rollout_members(rollout TEXT NOT NULL,node TEXT NOT NULL,stage INTEGER NOT NULL,shared INTEGER NOT NULL,excluded TEXT NOT NULL,task TEXT UNIQUE,proof TEXT,PRIMARY KEY(rollout,node));
+ CREATE TABLE IF NOT EXISTS removed_rollout_members(rollout TEXT NOT NULL,node TEXT NOT NULL,PRIMARY KEY(rollout,node));
  CREATE INDEX IF NOT EXISTS rollout_node ON rollout_members(node,rollout);
  CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,revision INTEGER NOT NULL,steps BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS workflow_runs(seq INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,snapshot BLOB NOT NULL,nodes BLOB NOT NULL,actor TEXT NOT NULL,created INTEGER NOT NULL);
@@ -94,6 +96,9 @@ func (s *Store) Revoke(name string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := retireNodeCredential(tx, name); err != nil {
+		return err
+	}
 	result, err := tx.Exec("UPDATE nodes SET credential='',invitation='' WHERE name=?", name)
 	if err != nil {
 		return err
@@ -108,7 +113,7 @@ func (s *Store) Revoke(name string) error {
 	if _, err = tx.Exec("DELETE FROM host_status WHERE node=?", name); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM inventory WHERE node=? AND tool=?", name, p.AgentTool); err != nil {
+	if _, err = tx.Exec("DELETE FROM inventory WHERE node=? AND tool IN (?,?)", name, p.AgentTool, p.ExecutorTool); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE tasks SET state='superseded' WHERE node=? AND state='queued'", name); err != nil {
@@ -142,8 +147,15 @@ func (s *Store) Enroll(name, invite, credential string) error {
 	if !equal(inv, p.Hash([]byte(invite))) {
 		return errors.New("invalid enrollment")
 	}
-	if _, err = tx.Exec("UPDATE nodes SET credential=?,invitation='' WHERE name=?", hash, name); err != nil {
+	result, err := tx.Exec(`UPDATE nodes SET credential=?2,invitation='' WHERE name=?1
+		AND NOT EXISTS(SELECT 1 FROM retired_node_credentials WHERE node=?1 AND credential=?2)`, name, hash)
+	if err != nil {
 		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errors.New("a new credential is required")
 	}
 	if err = queueProbes(tx, name); err != nil {
 		return err
@@ -151,7 +163,7 @@ func (s *Store) Enroll(name, invite, credential string) error {
 	return tx.Commit()
 }
 func queueProbes(tx *sql.Tx, node string) error {
-	rows, err := tx.Query("SELECT meta FROM bundles b WHERE tool NOT IN (?,?) AND rowid=(SELECT max(rowid) FROM bundles WHERE tool=b.tool)", p.AgentTool, p.CenterTool)
+	rows, err := tx.Query("SELECT meta FROM bundles b WHERE tool NOT IN (?,?,?) AND rowid=(SELECT max(rowid) FROM bundles WHERE tool=b.tool)", p.AgentTool, p.CenterTool, p.ExecutorTool)
 	if err != nil {
 		return err
 	}
@@ -181,7 +193,7 @@ func (s *Store) authenticate(node, key string) (bool, error) {
 	}
 	return err == nil && equal(hash, p.Hash([]byte(key))), err
 }
-func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, executor, instance string) error {
+func (s *Store) saveHostStatus(node, key string, status p.HostStatus, report componentReport) error {
 	raw, err := json.Marshal(status)
 	if err != nil {
 		return err
@@ -206,17 +218,27 @@ func (s *Store) saveHostStatus(node, key string, status p.HostStatus, version, e
 	if count == 0 {
 		return sql.ErrNoRows
 	}
-	if (executor == "0" || executor == "1") && version != "" && p.Digest.MatchString(instance) {
+	if (report.executor == "0" || report.executor == "1") && report.agentVersion != "" && p.Digest.MatchString(report.instance) {
 		// A delayed sample from a replaced worker cannot change the capability
 		// advertised by the new worker's handshake.
-		available := executor == "1"
-		_, err = tx.Exec(`UPDATE inventory SET raw=CAST(json_set(CAST(raw AS TEXT),'$.executor',json(?)) AS BLOB)
-			WHERE node=? AND tool=? AND json_extract(CAST(raw AS TEXT),'$.runningVersion')=?
-			AND json_extract(CAST(raw AS TEXT),'$.workerInstance')=?
-			AND COALESCE(json_extract(CAST(raw AS TEXT),'$.executor'),0)<>?`,
-			strconv.FormatBool(available), node, p.AgentTool, version, instance, available)
+		inv, err := agentObservation(tx, node)
 		if err != nil {
 			return err
+		}
+		if inv != nil && inv.Running == report.agentVersion && inv.WorkerInstance == report.instance {
+			if err := report.apply(inv); err != nil {
+				return err
+			}
+			raw, err := json.Marshal(inv)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE inventory SET raw=? WHERE node=? AND tool=?", raw, node, p.AgentTool); err != nil {
+				return err
+			}
+			if err = recordExecutorObservation(tx, node, inv); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -308,7 +330,7 @@ func registerBundle(tx *sql.Tx, raw []byte, tool p.Tool) error {
 		return err
 	}
 	// The authenticated connection already inventories the running Agent.
-	if tool.Manifest.ID == p.AgentTool || tool.Manifest.ID == p.CenterTool {
+	if p.PlatformTool(tool.Manifest.ID) {
 		return nil
 	}
 	rows, err := tx.Query("SELECT name FROM nodes WHERE credential<>''")
@@ -361,15 +383,16 @@ func (s *Store) tools() ([]p.Tool, error) {
 }
 
 type Node struct {
-	Name        string        `json:"name"`
-	Group       string        `json:"group"`
-	Groups      []string      `json:"groups"`
-	Seen        int64         `json:"seen"`
-	Enrolled    bool          `json:"enrolled"`
-	Online      bool          `json:"online"`
-	Status      *p.HostStatus `json:"status,omitempty"`
-	StatusAt    int64         `json:"statusAt,omitempty"`
-	UpdateProxy p.UpdateProxy `json:"updateProxy,omitempty"`
+	Name         string        `json:"name"`
+	Registration int64         `json:"registration"`
+	Group        string        `json:"group"`
+	Groups       []string      `json:"groups"`
+	Seen         int64         `json:"seen"`
+	Enrolled     bool          `json:"enrolled"`
+	Online       bool          `json:"online"`
+	Status       *p.HostStatus `json:"status,omitempty"`
+	StatusAt     int64         `json:"statusAt,omitempty"`
+	UpdateProxy  p.UpdateProxy `json:"updateProxy,omitempty"`
 }
 type Observation struct {
 	Node           string           `json:"node"`
@@ -380,11 +403,12 @@ type Observation struct {
 }
 type Record struct {
 	p.Task
-	Seq     int64     `json:"seq"`
-	State   string    `json:"state"`
-	Actor   string    `json:"actor"`
-	Created int64     `json:"created"`
-	Result  *p.Result `json:"result,omitempty"`
+	RemovedNode bool      `json:"removedNode,omitempty"`
+	Seq         int64     `json:"seq"`
+	State       string    `json:"state"`
+	Actor       string    `json:"actor"`
+	Created     int64     `json:"created"`
+	Result      *p.Result `json:"result,omitempty"`
 }
 type State struct {
 	Publishers     []PublisherInfo `json:"publishers"`
@@ -436,15 +460,16 @@ func (s *Store) State() (State, error) {
 	if out.Publishers, err = s.publishers(); err != nil {
 		return out, err
 	}
-	rows, err := s.db.Query(`SELECT name,` + nodeGroupsJSON + `,seen,credential<>'',COALESCE(h.received,0),h.raw,COALESCE(px.url,'')
-		FROM nodes LEFT JOIN host_status h ON h.node=nodes.name LEFT JOIN node_update_proxies px ON px.node=nodes.name ORDER BY name`)
+	rows, err := s.db.Query(`SELECT name,` + nodeGroupsJSON + `,seen,credential<>'',COALESCE(h.received,0),h.raw,COALESCE(px.url,''),COALESCE(r.registration,0)+1
+		FROM nodes LEFT JOIN host_status h ON h.node=nodes.name LEFT JOIN node_update_proxies px ON px.node=nodes.name
+		LEFT JOIN node_removals r ON r.node=nodes.name ORDER BY name`)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var n Node
 		var raw, groups []byte
-		if err = rows.Scan(&n.Name, &groups, &n.Seen, &n.Enrolled, &n.StatusAt, &raw, &n.UpdateProxy); err == nil {
+		if err = rows.Scan(&n.Name, &groups, &n.Seen, &n.Enrolled, &n.StatusAt, &raw, &n.UpdateProxy, &n.Registration); err == nil {
 			err = json.Unmarshal(groups, &n.Groups)
 		}
 		if err == nil && raw != nil {
@@ -498,7 +523,8 @@ func (s *Store) State() (State, error) {
 }
 
 func (s *Store) History(before int64) ([]Record, bool, error) {
-	query := "SELECT seq,raw,state,actor,created,result FROM tasks"
+	query := `SELECT t.seq,t.raw,t.state,t.actor,t.created,t.result,t.seq<=COALESCE(r.last_task_seq,0)
+		FROM tasks t LEFT JOIN node_removals r ON r.node=t.node`
 	var args []any
 	if before > 0 {
 		query += " WHERE seq < ?"
@@ -517,7 +543,7 @@ func (s *Store) History(before int64) ([]Record, bool, error) {
 		}
 		var r Record
 		var req, res []byte
-		if err = rows.Scan(&r.Seq, &req, &r.State, &r.Actor, &r.Created, &res); err != nil {
+		if err = rows.Scan(&r.Seq, &req, &r.State, &r.Actor, &r.Created, &res, &r.RemovedNode); err != nil {
 			return nil, false, err
 		}
 		if err = json.Unmarshal(req, &r.Task); err != nil {
@@ -537,11 +563,12 @@ func (s *Store) History(before int64) ([]Record, bool, error) {
 }
 
 type Selection struct {
-	Bundle string   `json:"bundle"`
-	Action string   `json:"action"`
-	Nodes  []string `json:"nodes"`
-	Params p.Values `json:"params"`
-	Values p.Values `json:"values"`
+	Bundle        string   `json:"bundle"`
+	Action        string   `json:"action"`
+	Nodes         []string `json:"nodes"`
+	Registrations []int64  `json:"registrations,omitempty"`
+	Params        p.Values `json:"params"`
+	Values        p.Values `json:"values"`
 }
 type Plan struct {
 	ID      string       `json:"id"`
@@ -550,7 +577,7 @@ type Plan struct {
 }
 
 func newTask(node string, tool p.Tool, action string) p.Task {
-	requiresExecutor := tool.Manifest.SystemActions[action] != ""
+	requiresExecutor := tool.Manifest.SystemActions[action] != "" || tool.Manifest.ID == p.ExecutorTool && (action == "update" || action == "rollback")
 	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.Version,
 		Action: action, SchemaVersion: tool.Manifest.ConfigSchemaVersion, RepositorySigned: tool.Publisher != nil,
 		RequiresExecutor: requiresExecutor, RequireTargetVersion: action == "apply-config" && requiresExecutor}
@@ -599,6 +626,9 @@ func (s *Store) preview(actor string, readOnly bool, in Selection, rollout *Roll
 	}
 	if len(in.Nodes) == 0 || len(in.Nodes) > 500 || len(in.Nodes) > 1 && !action.Batch {
 		return plan, errors.New("invalid selection or action does not support batching")
+	}
+	if err = checkRegistrations(tx, in.Nodes, in.Registrations); err != nil {
+		return plan, err
 	}
 	if in.Params == nil {
 		in.Params = p.Values{}
@@ -667,6 +697,9 @@ func (s *Store) Publish(actor, id string) (Plan, error) {
 	var done int
 	var created int64
 	if err = tx.QueryRow("SELECT raw,published,created FROM plans WHERE id=? AND actor=?", id, actor).Scan(&raw, &done, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return plan, errors.New("发布预览已失效，请重新预览")
+		}
 		return plan, err
 	}
 	if err = json.Unmarshal(raw, &plan); err != nil {
@@ -876,17 +909,37 @@ func predecessorBaseline(tx *sql.Tx, task p.Task, field string) (p.Values, error
 	err = json.Unmarshal(raw, &baseline)
 	return baseline, err
 }
-func (s *Store) next(ctx context.Context, node string) (p.Task, error) {
-	return s.nextForAgent(ctx, node, true, true)
+
+const nodeRegistration = `SELECT COALESCE(r.registration,0)+1 FROM nodes n
+	LEFT JOIN node_removals r ON r.node=n.name WHERE n.name=? AND n.credential=?`
+
+type dispatchPeer struct {
+	registration                       int64
+	credentialHash                     string
+	publishers, proxy, executorUpdates bool
 }
 
-func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublishers, supportsProxy bool) (p.Task, error) {
+func (s *Store) next(ctx context.Context, node string) (p.Task, error) {
+	return s.nextForAgent(ctx, node, dispatchPeer{publishers: true, proxy: true, executorUpdates: true})
+}
+
+func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer) (p.Task, error) {
 	var t p.Task
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return t, err
 	}
 	defer tx.Rollback()
+	if peer.registration > 0 {
+		var current int64
+		err := tx.QueryRow(nodeRegistration, node, peer.credentialHash).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && current != peer.registration {
+			return t, errNodeReplaced
+		}
+		if err != nil {
+			return t, err
+		}
+	}
 	for {
 		var raw []byte
 		var state string
@@ -907,24 +960,32 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 		var rejected p.Result
 		// Freeze the node setting on first dispatch. Replays and the independent
 		// executor must agree on the same task even if the setting has changed.
-		if state == "queued" && t.Tool != p.AgentTool && t.Tool != p.CenterTool {
+		if state == "queued" && !p.PlatformTool(t.Tool) {
 			if err = tx.QueryRow("SELECT COALESCE((SELECT url FROM node_update_proxies WHERE node=?),'')", node).Scan(&t.UpdateProxy); err != nil {
 				return t, err
 			}
 		}
-		if t.UpdateProxy != "" && !supportsProxy {
+		if t.UpdateProxy != "" && !peer.proxy {
 			rejected = p.Result{Status: "failed", Summary: "请先升级此节点的 Agent，再执行使用更新代理的工具任务"}
 			if state == "dispatched" {
 				rejected.Status = "unknown"
 			}
 		}
-		if t.RepositorySigned && !supportsPublishers {
+		if t.RepositorySigned && !peer.publishers {
 			rejected = p.Result{Status: "failed", Summary: "请先升级 Agent，再派发使用仓库密钥的工具版本"}
 			if state == "dispatched" {
 				rejected.Status = "unknown"
 			}
 		}
-		if err := checkTaskTarget(tx, t); err != nil {
+		// An in-flight executor can be briefly absent, or already running
+		// the requested version. Let its independent updater replay the receipt.
+		var targetErr error
+		if t.Tool == p.ExecutorTool && !peer.executorUpdates {
+			targetErr = fmt.Errorf("%w：此 Agent 不支持执行器升级", errTaskTarget)
+		} else if !(t.Tool == p.ExecutorTool && state == "dispatched") {
+			targetErr = checkTaskTarget(tx, t)
+		}
+		if err := targetErr; err != nil {
 			if !errors.Is(err, errTaskTarget) {
 				return t, err
 			}
@@ -1096,6 +1157,10 @@ func (s *Store) finish(t p.Task, r p.Reply) error {
 			(r.Inventory == nil || r.Inventory.Running != t.Version) {
 			r.Result = p.Result{Status: "unknown", Summary: "重新连接的 Agent 未报告目标版本"}
 		}
+	}
+	if t.Tool == p.ExecutorTool && t.Action != "probe" && (r.Result.Status == "succeeded" || r.Result.Status == "skipped") &&
+		(r.Inventory == nil || r.Inventory.Presence != "present" || r.Inventory.Installed != t.Version || r.Inventory.Running != t.Version) {
+		r.Result = p.Result{Status: "unknown", Summary: "未收到执行器目标运行版本的回读"}
 	}
 	if err = writeTaskResult(tx, t, &r.Result, r.Result.Status); err != nil {
 		return err

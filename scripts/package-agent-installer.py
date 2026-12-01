@@ -61,6 +61,7 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
     assets = {"release.pub": verified("release.pub"), "center-ca.pem": ca}
     executor_arches = []
     proxy_arches = []
+    updater_arches = []
     for arch in ("amd64", "arm64"):
         archive = verified(f"pto-center-{version}-linux-{arch}.tar.gz")
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
@@ -73,6 +74,12 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
                 if dropin in tar.getnames():
                     proxy_arches.append(arch)
                     entries.append((dropin, "80-pto-update-proxy.conf"))
+                updater_units = ("pto-executor-update.socket", "pto-executor-update.service", "pto-executor-update.path")
+                if any("deploy/" + unit in tar.getnames() for unit in updater_units):
+                    if dropin not in tar.getnames() or not all("deploy/" + unit in tar.getnames() for unit in updater_units):
+                        raise ValueError("执行器升级单元不完整")
+                    updater_arches.append(arch)
+                    entries.extend(("deploy/" + unit, unit) for unit in updater_units)
             for source, name in entries:
                 member = tar.getmember(source)
                 if not member.isfile():
@@ -81,6 +88,8 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
                 if name in assets and assets[name] != contents:
                     raise ValueError(f"两个架构的 {name} 不一致")
                 assets[name] = contents
+    if updater_arches and updater_arches != ["amd64", "arm64"]:
+        raise ValueError("两个架构都需要提供执行器升级单元")
     if executor_arches:
         if len(executor_arches) != 2:
             raise ValueError("两个架构都需要提供执行器")

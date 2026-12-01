@@ -1,0 +1,17 @@
+[Unit]
+Description=PTO node executor upgrade and recovery
+Requires=pto-executor-update.socket
+After=pto-executor-update.socket network-online.target
+
+[Service]
+User=root
+Group=root
+EnvironmentFile=/home/pypto-tools/pto-agent/config/agent.env
+ExecStart=/home/pypto-tools/pto-agent/app/pto-executor-updater --update-service
+Sockets=pto-executor-update.socket
+StateDirectory=pto-executor
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=130min
+UMask=0077

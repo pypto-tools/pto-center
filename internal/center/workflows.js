@@ -2,21 +2,23 @@
 
 function createWorkflowPage() {
   const templates = el('wf-template'), runs = el('wf-run'), hosts = el('wf-node');
-  const selected = new Set();
+  const selected = new Map();
   let catalog = {templates: [], runs: [], more: false}, template, detail;
   let cursors = [0], catalogRequest = 0, detailRequest = 0, pendingStart, starting = false;
 
   function renderTargets() {
     const query = el('wf-filter').value;
     const enrolled = state.nodes.filter(n => n.enrolled);
-    const valid = new Set(enrolled.map(n => n.name));
-    for (const name of selected) if (!valid.has(name)) selected.delete(name);
+    const valid = new Map(enrolled.map(n => [n.name, n.registration]));
+    for (const [name, registration] of selected) {
+      if (valid.get(name) !== registration) selected.delete(name);
+    }
     const visible = enrolled.filter(n => hostMatches(n, query));
     const target = el('wf-targets'), focused = document.activeElement;
     const focusedName = target.contains(focused) ? focused.value : null;
     const rows = visible.map(n => {
       const label = groupChoice(n.name, selected.has(n.name), checked => {
-        if (checked) selected.add(n.name); else selected.delete(n.name);
+        if (checked) selected.set(n.name, n.registration); else selected.delete(n.name);
         selectionSummary();
       });
       label.firstChild.disabled = starting;
@@ -32,7 +34,7 @@ function createWorkflowPage() {
     const hidden = state.nodes.filter(n => selected.has(n.name) && !hostMatches(n, el('wf-filter').value)).length;
     const summary = el('wf-selection');
     summary.textContent = '已选 ' + selected.size + ' 台' + (hidden ? '，其中 ' + hidden + ' 台在筛选外' : '');
-    summary.title = [...selected].sort().join('、');
+    summary.title = [...selected.keys()].sort().join('、');
     el('wf-start').disabled = !template || !selected.size || starting || state.role !== 'admin';
   }
   function renderTemplate(chosenByUser = false) {
@@ -141,7 +143,8 @@ function createWorkflowPage() {
   }
   async function start(report) {
     if (el('wf-start').disabled) return;
-    const input = {workflow: template.id, revision: template.revision, nodes: [...selected].sort()};
+    const nodes = [...selected.keys()].sort();
+    const input = {workflow: template.id, revision: template.revision, nodes, registrations: nodes.map(n => selected.get(n))};
     const key = JSON.stringify(input);
     if (pendingStart?.key !== key) {
       const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -300,9 +303,9 @@ function createWorkflowPage() {
   el('wf-newer').onclick = () => tryRun(() => refresh(cursors.slice(0, -1)));
   return {
     refresh,
-    forNode(name) {
+    forNode(node) {
       selected.clear();
-      selected.add(name);
+      selected.set(node.name, node.registration);
       pendingStart = null;
       el('wf-filter').value = '';
       location.hash = 'workflows';

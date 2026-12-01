@@ -21,6 +21,7 @@ function stageName(r, m) {
   return (m.stage === 1 ? '第一批 · ' + r.firstGroup : '第二批 · ' + r.nextGroup) + (m.shared ? '（共用）' : '');
 }
 function memberLabel(m) {
+  if (m.removed) return '原节点已删除';
   if (m.excluded) return '未纳入 · ' + m.excluded;
   if (m.blocked) return '待核对 · ' + m.blocked;
   if (m.proof && m.atTarget) {
@@ -56,7 +57,7 @@ function createFleetViews(redraw) {
   }
   function progress(r) {
     const counts = [1, 2].map(stage => {
-      const group = r.members.filter(m => m.stage === stage && !m.excluded);
+      const group = r.members.filter(m => m.stage === stage && (!m.excluded || (m.removed && m.task)));
       return group.filter(m => m.proof && m.atTarget).length + '/' + group.length;
     });
     return '第一批 ' + counts[0] + ' 已核实 · 第二批 ' + counts[1] + ' 已核实';
@@ -98,7 +99,7 @@ function createFleetViews(redraw) {
           const fresh = await api('rollout?id=' + encodeURIComponent(id));
           if (seq !== serial) return;
           round = fresh;
-          members = new Map(fresh.members.map(m => [m.node, m]));
+          members = new Map(fresh.members.filter(m => !m.removed).map(m => [m.node, m]));
           summary.textContent = progress(round);
           remaining.hidden = false;
           remaining.textContent = '第二批剩余 ' + round.remaining + ' 台';
@@ -148,7 +149,11 @@ function createFleetViews(redraw) {
     const tbl = make('table');
     table(tbl, ['主机', '所属批次', '本轮状态'], rows);
     const scroll = make('div'); scroll.className = 'scroll'; scroll.append(tbl); root.append(scroll);
-    if (!r.firstReady && r.remaining) root.append(make('p', '第一批全部核实运行目标版本后可以发布第二批。可在「工具与配置」对该版本刷新盘点。'));
+    if (!r.firstReady && r.remaining) {
+      const removed = r.members.some(m => m.stage === 1 && m.removed && m.task);
+      root.append(make('p', removed ? '第一批已有节点被删除，请为当前主机新建发布轮次。' :
+          '第一批全部核实运行目标版本后可以发布第二批。可在「工具与配置」对该版本刷新盘点。'));
+    }
     if (snapshot.role === 'admin' && r.firstReady && r.remaining) {
       root.append(button('预览第二批', () => previewStep({round:r.id})));
     }

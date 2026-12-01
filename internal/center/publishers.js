@@ -81,7 +81,7 @@ const publisherPage = (() => {
     if (current) root.append(make('p', '新版本将使用新公钥。已登记版本继续使用各自发布时的公钥。'));
     function identity() {
       const id = tool.value.trim(), repository = repo.value.trim();
-      if (!/^[a-z][a-z0-9-]{0,62}$/.test(id) || ['pto-agent', 'pto-center'].includes(id) ||
+      if (!/^[a-z][a-z0-9-]{0,62}$/.test(id) || ['pto-agent', 'pto-center', 'pto-executor'].includes(id) ||
           !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(repository)) {
         throw Error('请填写业务工具 ID 和 GitHub owner/repository');
       }

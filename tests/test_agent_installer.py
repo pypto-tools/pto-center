@@ -36,7 +36,8 @@ class Installation(unittest.TestCase):
         self.profile = {"center": "https://center.example:8081", "version": "v1.0.0"}
         self.assets = {"center-ca.pem": b"cert", "release.pub": b"key", "pto-agent-amd64": b"agent",
                        "pto-agent.service": b"unit"}
-        for name, value in (("BASE", self.base), ("UNIT", self.root / "pto-agent.service")):
+        for name, value in (("BASE", self.base), ("UNIT", self.root / "pto-agent.service"),
+                            ("EXECUTOR_PENDING", self.root / "pending.json")):
             patcher = patch.object(installer, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -106,6 +107,32 @@ class Installation(unittest.TestCase):
         rebind = ["systemctl", "restart", "pto-executor.socket"]
         self.assertEqual([c.args[0] for c in self.run_mock.call_args_list].count(rebind), 2)
 
+    def test_bootstraps_existing_executor_and_keeps_web_recovery_state(self):
+        self.executor_assets()
+        self.install(invite=self.code)
+        credential = (self.base / "state/credential").read_bytes()
+        units = ("pto-executor-update.socket", "pto-executor-update.service", "pto-executor-update.path")
+        self.assets.update({name: name.encode() for name in units})
+        self.assets["80-pto-update-proxy.conf"] = b"dropin"
+        self.assets["pto-executor-amd64"] = b"executor with updater support"
+        self.install(add_executor=True)
+        self.verify_executor_mock.assert_called_with(self.profile["version"])
+        bootstrap = self.base / "app/pto-executor-updater"
+        self.assertEqual(bootstrap.read_bytes(), self.assets["pto-executor-amd64"])
+        manifest = json.loads((self.base / "config/executor-installed.json").read_bytes())
+        for name in ("pto-executor-updater", *units):
+            path = bootstrap if name == bootstrap.name else self.root / name
+            self.assertEqual(manifest[name], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertIn(["systemctl", "enable", "--now", units[0], units[2]],
+                      [c.args[0] for c in self.run_mock.call_args_list])
+        self.assertEqual((self.base / "state/credential").read_bytes(), credential)
+        self.request_mock.assert_called_once()
+        installer.EXECUTOR_PENDING.write_text("pending")
+        self.run_mock.reset_mock()
+        with self.assertRaisesRegex(ValueError, "尚待恢复"):
+            self.install(add_executor=True)
+        self.run_mock.assert_not_called()
+
     def test_retry_reuses_persisted_credential_and_does_not_keep_invite(self):
         self.request_mock.side_effect = [403, OSError("connection interrupted"), 204]
         with self.assertRaisesRegex(ValueError, "Center 拒绝"):
@@ -170,7 +197,7 @@ class Packaging(unittest.TestCase):
             openssl("pkey", "-in", "key", "-pubout", "-out", "release.pem")
             openssl("req", "-new", "-x509", "-key", "key", "-subj", "/CN=test", "-out", "ca.pem")
             (release / "release.pub").write_bytes(b"test publisher")
-            def signed_archives(executor_arches=(), proxy_arches=()):
+            def signed_archives(executor_arches=(), proxy_arches=(), upgrade_units=None):
                 files = [release / "release.pub"]
                 for arch in ("amd64", "arm64"):
                     archive = release / f"pto-center-v1.0.0-linux-{arch}.tar.gz"
@@ -182,6 +209,8 @@ class Packaging(unittest.TestCase):
                             entries["deploy/" + name] = name.encode()
                         if arch in proxy_arches:
                             entries["deploy/pto-maint-.service.d/80-pto-update-proxy.conf"] = b"proxy drop-in"
+                        for name in (upgrade_units or {}).get(arch, ()):
+                            entries["deploy/" + name] = name.encode()
                     with tarfile.open(archive, "w:gz") as tar:
                         for name, data in entries.items():
                             info = tarfile.TarInfo(name)
@@ -218,7 +247,15 @@ class Packaging(unittest.TestCase):
                 signed_archives(["amd64", "arm64"], ["arm64"])
                 with self.assertRaisesRegex(ValueError, "两个架构"):
                     packager.build(*args, native_units=mapping)
-                signed_archives(["amd64", "arm64"], ["amd64", "arm64"])
+                arches = ["amd64", "arm64"]
+                units = ("pto-executor-update.socket", "pto-executor-update.service", "pto-executor-update.path")
+                signed_archives(arches, arches, {"arm64": units[:1]})
+                with self.assertRaisesRegex(ValueError, "升级单元不完整"):
+                    packager.build(*args)
+                signed_archives(arches, arches, {"arm64": units})
+                with self.assertRaisesRegex(ValueError, "两个架构"):
+                    packager.build(*args)
+                signed_archives(arches, arches, dict.fromkeys(arches, units))
                 out = release / "with-executor.pyz"
                 packager.build(*args[:3], out, native_units=mapping)
                 with zipfile.ZipFile(out) as z:
@@ -229,6 +266,8 @@ class Packaging(unittest.TestCase):
                     self.assertEqual(z.read("pto-executor-amd64"), b"executor-amd64")
                     self.assertEqual(z.read("pto-managed@.service"), b"pto-managed@.service")
                     self.assertEqual(z.read("80-pto-update-proxy.conf"), b"proxy drop-in")
+                    for name in units:
+                        self.assertEqual(z.read(name), name.encode())
                     self.assertEqual(json.loads(z.read("executor-units.json")), {"queue":"queue.service"})
                 files[1].write_bytes(b"altered")
                 with self.assertRaisesRegex(ValueError, "签名校验清单"):
