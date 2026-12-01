@@ -293,7 +293,8 @@ function showTab() {
   });
   document.body.classList.toggle('canvas-view', tab === 'fleet');
   el('page-name').textContent = document.querySelector('nav a[aria-current=page]').textContent;
-  el('hosts-title').textContent = inventoryHost ? inventoryHost + ' · 工具清单' : '主机清单';
+  el('hosts-title').textContent = inventoryHost ? inventoryHost + ' · 主机详情' : '主机清单';
+  el('host-update-proxy').hidden = true;
   el('host-directory').hidden = el('host-directory-actions').hidden = !!inventoryHost;
   el('host-inventory').hidden = el('host-back').hidden = !inventoryHost;
   if (tab === 'hosts' && state) fleetTable();
@@ -326,10 +327,10 @@ function fleetTable() {
     link.className = 'host-link ident';
     link.title = '在拓扑中查看 ' + n.name;
     const host = stack(link, groupText(n));
-    const inventory = make('a', '工具清单');
+    const inventory = make('a', '主机详情');
     inventory.href = '#hosts/' + n.name;
     inventory.className = 'text-link';
-    inventory.setAttribute('aria-label', '查看 ' + n.name + ' 的工具清单');
+    inventory.setAttribute('aria-label', '查看 ' + n.name + ' 的主机详情、工具清单和更新代理');
     host.append(inventory);
     if (state.role === 'admin') {
       const edit = button('编辑分组', () => editGroups(n));
@@ -368,6 +369,11 @@ function fleetTable() {
 }
 function renderHostInventory() {
   const node = state.nodes.find(n => n.name === inventoryHost);
+  el('host-update-proxy').hidden = !node;
+  el('host-proxy-value').textContent = node?.updateProxy || '使用本机默认设置';
+  el('host-proxy-test').hidden = el('host-proxy-edit').hidden = !node || state.role !== 'admin';
+  el('host-proxy-edit').onclick = () => tryRun(() => editHostProxy(node));
+  el('host-proxy-test').onclick = () => tryRun(() => editHostProxy(node, true));
   const tbl = el('host-tools-table');
   tbl.hidden = !node;
   el('host-inventory-empty').hidden = !!node;
@@ -978,6 +984,68 @@ function editGroups(node) {
     await finishDialog(save);
   });
   root.append(save);
+}
+function editHostProxy(node, testOnOpen = false) {
+  const root = modal(node.name + ' · 更新代理');
+  const form = make('form'), label = make('label', '代理地址'), input = make('input');
+  form.className = 'host-proxy-form';
+  const original = node.updateProxy || '';
+  input.type = 'url';
+  input.placeholder = 'http://127.0.0.1:7890';
+  input.value = original;
+  input.maxLength = 512;
+  input.spellcheck = false;
+  input.setAttribute('aria-describedby', 'proxy-help');
+  label.append(input);
+  const help = make('p', '填写此机可访问的 HTTP 或 HTTPS 代理，可先测试再保存。留空时测试 Agent 直连，保存空值会恢复本机默认设置。');
+  help.id = 'proxy-help'; help.className = 'subtle';
+  const save = make('button', '保存代理');
+  save.type = 'submit'; save.className = 'primary';
+  const test = button('测试连接', runCheck), actions = make('div'), results = make('div');
+  actions.className = 'panel-actions'; actions.append(test, save);
+  results.className = 'proxy-check-results';
+  results.setAttribute('role', 'status');
+  input.oninput = () => results.replaceChildren();
+  function setBusy(busy) { input.disabled = test.disabled = save.disabled = busy; }
+  async function runCheck() {
+    if (test.disabled || !input.reportValidity()) return;
+    const proxy = input.value.trim();
+    setBusy(true);
+    results.textContent = '正在从 ' + node.name + (proxy ? ' 通过此代理测试…' : ' 直连测试…');
+    try {
+      const sites = await api('test-node-update-proxy', {name: node.name, proxy});
+      if (!form.isConnected || !el('dialog').open) return;
+      const tbl = make('table');
+      tbl.setAttribute('aria-label', '站点连通性测试结果');
+      table(tbl, ['站点', '结果', '耗时'], sites.map(s => {
+        const detail = [s.httpStatus && 'HTTP ' + s.httpStatus, s.problem].filter(Boolean).join(' · ');
+        return [s.site, stack(badge(s.problem ? '失败' : '可达', s.problem ? 'error' : 'ok'), detail), s.elapsedMs + ' ms'];
+      }));
+      const route = proxy ? '通过 ' + proxy : 'Agent 直连';
+      const reached = sites.filter(s => !s.problem).length;
+      results.replaceChildren(make('p', route + ' · ' + reached + '/' + sites.length + ' 个站点可达'), tbl);
+    } catch (error) {
+      results.replaceChildren();
+      throw error;
+    } finally { setBusy(false); }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const proxy = input.value.trim();
+    setBusy(true);
+    tryRun(async () => {
+      try {
+        await api('node-update-proxy', {name: node.name, expected: original, proxy});
+        await finishDialog(save);
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+  form.append(label, help, actions, results); root.append(form);
+  if (testOnOpen) return runCheck();
+  input.focus();
 }
 function invite() {
   const root = modal('注册节点'), name = make('input'), label = make('label', '节点名称');

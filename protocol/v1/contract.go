@@ -345,20 +345,21 @@ func (b Bundle) Verify(key ed25519.PublicKey) (Tool, error) {
 }
 
 type Task struct {
-	ID                   string `json:"taskId"`
-	Node                 string `json:"node"`
-	Tool                 string `json:"tool"`
-	Action               string `json:"action"`
-	Bundle               string `json:"bundle"`
-	Version              string `json:"targetVersion"`
-	Params               Values `json:"params,omitempty"`
-	Expected             Values `json:"expected,omitempty"`
-	Values               Values `json:"values,omitempty"`
-	SchemaVersion        int    `json:"configSchemaVersion,omitempty"`
-	Revision             int64  `json:"configRevision,omitempty"`
-	RequireTargetVersion bool   `json:"requireTargetVersion,omitempty"`
-	RequiresExecutor     bool   `json:"requiresExecutor,omitempty"`
-	RepositorySigned     bool   `json:"repositorySigned,omitempty"`
+	ID                   string      `json:"taskId"`
+	Node                 string      `json:"node"`
+	Tool                 string      `json:"tool"`
+	Action               string      `json:"action"`
+	Bundle               string      `json:"bundle"`
+	Version              string      `json:"targetVersion"`
+	Params               Values      `json:"params,omitempty"`
+	Expected             Values      `json:"expected,omitempty"`
+	Values               Values      `json:"values,omitempty"`
+	SchemaVersion        int         `json:"configSchemaVersion,omitempty"`
+	Revision             int64       `json:"configRevision,omitempty"`
+	RequireTargetVersion bool        `json:"requireTargetVersion,omitempty"`
+	RequiresExecutor     bool        `json:"requiresExecutor,omitempty"`
+	RepositorySigned     bool        `json:"repositorySigned,omitempty"`
+	UpdateProxy          UpdateProxy `json:"updateProxy,omitempty"`
 }
 type Inventory struct {
 	Presence          string   `json:"presence"`

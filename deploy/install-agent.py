@@ -198,6 +198,10 @@ def provision(profile, assets, arch, node, invite_file, tls, add_executor):
         executor_files[BASE / "app/pto-executor"] = (assets["pto-executor-" + arch], 0o755)
         for unit in ("pto-executor.socket", "pto-executor.service", "pto-managed@.service"):
             executor_files[UNIT.parent / unit] = (assets[unit], 0o644)
+        if "80-pto-update-proxy.conf" in assets:
+            dropin = UNIT.parent / "pto-maint-.service.d"
+            directory(dropin)
+            executor_files[dropin / "80-pto-update-proxy.conf"] = (assets["80-pto-update-proxy.conf"], 0o644)
         files.update(executor_files)
         mapping = config / "executor-units.json"
         if not add_executor or not mapping.exists():
@@ -321,6 +325,8 @@ def main():
         if "pto-executor-" + arch in profile["sha256"]:
             names.extend(["pto-executor-" + arch, "pto-executor.socket", "pto-executor.service",
                           "pto-managed@.service", "executor-units.json"])
+            if "80-pto-update-proxy.conf" in profile["sha256"]:
+                names.append("80-pto-update-proxy.conf")
         elif args.add_executor:
             raise ValueError("所选平台发行包未提供 root 执行器")
         for name in names:

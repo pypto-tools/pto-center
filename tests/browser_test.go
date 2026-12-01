@@ -401,7 +401,7 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 	d.wait(`names('.machine-detail .managed-list') === 'app-a,pto-agent' && !document.querySelector('[data-control="managed"]')`)
 	d.eval(`document.querySelector('[data-name="worker"] [data-control="inventory"]').click(); true`)
 	d.wait(`location.hash === '#hosts/worker' && !document.querySelector('#host-inventory').hidden &&
-		document.querySelector('#hosts-title').textContent === 'worker · 工具清单'`)
+		document.querySelector('#hosts-title').textContent === 'worker · 主机详情' && document.querySelector('#host-proxy-edit').hidden`)
 	d.eval(`const hostRows = () => [...document.querySelectorAll('#host-tools-table tbody tr')].map(tr => [...tr.cells].map(td => td.textContent));
 		const rowOf = id => hostRows().find(cells => cells[0] === id); true`)
 	d.wait(`rowOf('app-a')?.slice(1,5).join(',') === '内部工具,已安装,v1,v1' &&
@@ -411,7 +411,7 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 	d.eval(`document.querySelector('#matrix a[href="#hosts/worker-2"]').click(); true`)
 	d.wait(`location.hash === '#hosts/worker-2' && rowOf('app-a')?.[2] === '未接入'`)
 	d.call("Page.reload", map[string]any{})
-	d.wait(`document.querySelector('#hosts-title')?.textContent === 'worker-2 · 工具清单' &&
+	d.wait(`document.querySelector('#hosts-title')?.textContent === 'worker-2 · 主机详情' &&
 		document.querySelector('#host-tools-table tbody')?.innerText.includes('未接入')`)
 	d.eval(`document.querySelector('nav a[href="#fleet"]').click(); true`)
 	l.run(second, "install", []string{"worker"}, nil, nil, "succeeded")
@@ -573,6 +573,14 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.wait(`window.didZoom`)
 	d.eval(`document.querySelector('#map-fit').click(); document.querySelector('[data-name="node-b"] .detail-foot a').click(); true`)
 	d.wait(`location.hash==='#hosts/node-b' && document.querySelector('#host-tools-table tbody')?.innerText.includes('demo-service')`)
+	d.eval(`document.querySelector('#host-proxy-edit').click(); true`)
+	d.wait(`document.querySelector('#dialog-title').textContent === 'node-b · 更新代理' && document.querySelector('#dialog-body input[type=url]')?.value === ''`)
+	d.eval(`document.querySelector('#dialog-body input').value='http://127.0.0.1:7890'; document.querySelector('#dialog-body form').requestSubmit(); true`)
+	d.wait(`!document.querySelector('dialog').open && document.querySelector('#host-proxy-value').textContent === 'http://127.0.0.1:7890'`)
+	d.call("Page.reload", map[string]any{})
+	d.wait(`document.querySelector('#host-proxy-value')?.textContent === 'http://127.0.0.1:7890'`)
+	d.eval(`document.querySelector('#host-proxy-edit').click(); document.querySelector('#dialog-body input').value=''; document.querySelector('#dialog-body form').requestSubmit(); true`)
+	d.wait(`!document.querySelector('dialog').open && document.querySelector('#host-proxy-value').textContent === '使用本机默认设置'`)
 	d.eval(`document.querySelector('#host-back').click();true`)
 	d.wait(`location.hash==='#hosts' && !document.querySelector('#host-directory').hidden`)
 	d.eval(`document.querySelector('[aria-label="node-a 的 Agent 版本记录"]').click();true`)

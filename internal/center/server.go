@@ -67,13 +67,13 @@ type Server struct {
 	GitHubTransport http.RoundTripper
 	syncMu          sync.Mutex
 	mu              sync.Mutex
-	peers           map[string]chan struct{}
+	peers           map[string]*nodePeer
 	hostStatus      *p.HostStatus
 	hostStatusAt    int64
 }
 
 func New(s *Store, admin, viewer string) *Server {
-	return &Server{Store: s, Admin: admin, Viewer: viewer, peers: map[string]chan struct{}{}}
+	return &Server{Store: s, Admin: admin, Viewer: viewer, peers: map[string]*nodePeer{}}
 }
 func (s *Server) MonitorHost(ctx context.Context) {
 	tick := time.NewTicker(hoststatus.Interval)
@@ -93,9 +93,9 @@ func (s *Server) MonitorHost(ctx context.Context) {
 func (s *Server) wake() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, ch := range s.peers {
+	for _, peer := range s.peers {
 		select {
-		case ch <- struct{}{}:
+		case peer.wake <- struct{}{}:
 		default:
 		}
 	}
@@ -546,6 +546,16 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			}
 			respond(w, 201, map[string]string{"invite": token})
+		case "/api/node-update-proxy", "/api/test-node-update-proxy":
+			if !admin {
+				http.Error(w, "administrator required", 403)
+				return
+			}
+			if r.URL.Path == "/api/test-node-update-proxy" {
+				s.testNodeProxy(w, r)
+			} else {
+				s.editUpdateProxy(w, r)
+			}
 		case "/api/node-groups":
 			if !admin {
 				http.Error(w, "administrator required", 403)
@@ -737,10 +747,18 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 		http.Error(w, "node already connected", 409)
 		return
 	}
-	notify := make(chan struct{}, 1)
-	s.peers[node] = notify
+	peer := &nodePeer{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	if r.Header.Get(p.ProxyCheckHeader) == "1" {
+		peer.checks = make(chan *nodeProxyCall, 1)
+	}
+	s.peers[node] = peer
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.peers, node); s.mu.Unlock() }()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.peers, node)
+		close(peer.done)
+	}()
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second}
 	ws, err := upgrader.Upgrade(w, r, http.Header{p.HostStatusHeader: {"1"}})
 	if err != nil {
@@ -758,11 +776,11 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	seen()
 	ws.SetReadDeadline(time.Now().Add(90 * time.Second))
 	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(90 * time.Second)); seen(); return nil })
-	replies := make(chan p.Reply)
+	replies := make(chan p.NodeResponse)
 	go func() {
 		defer cancel()
 		for {
-			var rep p.Reply
+			var rep p.NodeResponse
 			if ws.ReadJSON(&rep) != nil {
 				return
 			}
@@ -776,13 +794,14 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 	var active *p.Task
+	var checking *nodeProxyCall
 	for {
 		bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !s.Store.Auth(node, bearer) {
 			return
 		}
 		if active == nil {
-			t, err := s.Store.nextForAgent(ctx, node, r.Header.Get(p.ToolPublisherHeader) == "1")
+			t, err := s.Store.nextForAgent(ctx, node, r.Header.Get(p.ToolPublisherHeader) == "1", r.Header.Get(p.UpdateProxyHeader) == "1")
 			if err == nil {
 				ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if ws.WriteJSON(t) != nil {
@@ -796,13 +815,33 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-notify:
+		case <-peer.wake:
+		case check := <-peer.checks:
+			if check.ctx.Err() != nil {
+				continue
+			}
+			ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if ws.WriteJSON(p.NodeCommand{ProxyCheck: &check.request}) != nil {
+				return
+			}
+			checking = check
 		case <-ping.C:
 			if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
 				return
 			}
-		case reply := <-replies:
-			if active == nil || reply.ID != active.ID {
+		case frame := <-replies:
+			if report := frame.ProxyCheck; report != nil {
+				if frame.Reply != nil {
+					return
+				}
+				if checking != nil && report.ID == checking.request.ID {
+					checking.result <- *report
+					checking = nil
+				}
+				continue
+			}
+			reply := frame.Reply
+			if reply == nil || active == nil || reply.ID != active.ID {
 				return
 			}
 			if reply.Result.Status == "progress" {
@@ -811,7 +850,7 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 				}
 				continue
 			}
-			if s.Store.finish(*active, reply) != nil {
+			if s.Store.finish(*active, *reply) != nil {
 				return
 			}
 			active = nil

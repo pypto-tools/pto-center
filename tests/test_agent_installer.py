@@ -56,7 +56,10 @@ class Installation(unittest.TestCase):
 
     def test_new_node_enables_socket_before_agent(self):
         self.executor_assets()
+        self.assets["80-pto-update-proxy.conf"] = b"[Service]\nEnvironmentFile=-/var/lib/pto-executor/requests/%i/update-proxy.env\n"
         self.install(invite=self.code)
+        self.assertEqual((self.root / "pto-maint-.service.d/80-pto-update-proxy.conf").read_bytes(),
+                         self.assets["80-pto-update-proxy.conf"])
         enabled = [c.args[0][-1] for c in self.run_mock.call_args_list if "enable" in c.args[0]]
         self.assertEqual(enabled, ["pto-executor.socket", "pto-agent.service"])
         self.assertEqual((self.base / "app/pto-executor").stat().st_mode & 0o777, 0o755)
@@ -167,7 +170,7 @@ class Packaging(unittest.TestCase):
             openssl("pkey", "-in", "key", "-pubout", "-out", "release.pem")
             openssl("req", "-new", "-x509", "-key", "key", "-subj", "/CN=test", "-out", "ca.pem")
             (release / "release.pub").write_bytes(b"test publisher")
-            def signed_archives(executor_arches=()):
+            def signed_archives(executor_arches=(), proxy_arches=()):
                 files = [release / "release.pub"]
                 for arch in ("amd64", "arm64"):
                     archive = release / f"pto-center-v1.0.0-linux-{arch}.tar.gz"
@@ -177,6 +180,8 @@ class Packaging(unittest.TestCase):
                         entries["bin/pto-executor"] = ("executor-" + arch).encode()
                         for name in ("pto-executor.socket", "pto-executor.service", "pto-managed@.service"):
                             entries["deploy/" + name] = name.encode()
+                        if arch in proxy_arches:
+                            entries["deploy/pto-maint-.service.d/80-pto-update-proxy.conf"] = b"proxy drop-in"
                     with tarfile.open(archive, "w:gz") as tar:
                         for name, data in entries.items():
                             info = tarfile.TarInfo(name)
@@ -210,6 +215,10 @@ class Packaging(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "原生服务映射"):
                     packager.build(*args, native_units=mapping)
                 mapping.write_text('{"queue":"queue.service"}')
+                signed_archives(["amd64", "arm64"], ["arm64"])
+                with self.assertRaisesRegex(ValueError, "两个架构"):
+                    packager.build(*args, native_units=mapping)
+                signed_archives(["amd64", "arm64"], ["amd64", "arm64"])
                 out = release / "with-executor.pyz"
                 packager.build(*args[:3], out, native_units=mapping)
                 with zipfile.ZipFile(out) as z:
@@ -219,6 +228,7 @@ class Packaging(unittest.TestCase):
                     self.assertEqual(z.read("pto-executor-arm64"), b"executor-arm64")
                     self.assertEqual(z.read("pto-executor-amd64"), b"executor-amd64")
                     self.assertEqual(z.read("pto-managed@.service"), b"pto-managed@.service")
+                    self.assertEqual(z.read("80-pto-update-proxy.conf"), b"proxy drop-in")
                     self.assertEqual(json.loads(z.read("executor-units.json")), {"queue":"queue.service"})
                 files[1].write_bytes(b"altered")
                 with self.assertRaisesRegex(ValueError, "签名校验清单"):

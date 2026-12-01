@@ -88,6 +88,9 @@ func (s *Server) authorize(ctx context.Context, id, hash, key string) (p.Executo
 		return a, err
 	}
 	t := a.Task
+	if err := t.UpdateProxy.Validate(); err != nil {
+		return a, err
+	}
 	if t.ID != id || t.Node != s.node || !t.RequiresExecutor || !p.Digest.MatchString(t.Bundle) || t.Fingerprint() != hash ||
 		t.Tool == p.AgentTool || t.Tool == p.CenterTool || t.RepositorySigned != (a.Publisher != nil) {
 		return a, errors.New("系统任务与 Center 授权不一致")
@@ -204,6 +207,7 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
+		w.Header().Set(p.UpdateProxyHeader, "1")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

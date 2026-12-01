@@ -20,10 +20,11 @@ import (
 var validUnit = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}(@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100})?\.service$`)
 
 type Host struct {
-	Directory   string
-	NativeUnits map[string]string
-	Systemctl   func(context.Context, ...string) error
-	UnitType    func(context.Context, string) (string, error)
+	Directory      string
+	NativeUnits    map[string]string
+	Systemctl      func(context.Context, ...string) error
+	UnitType       func(context.Context, string) (string, error)
+	CheckProxyFile func(context.Context, string, string) error
 }
 
 // Native packages may provide a root-owned oneshot unit as part of host
@@ -42,6 +43,18 @@ func (h Host) maintenance(ctx context.Context, journal string, t p.Task, r p.Rel
 		return failure("failed", err)
 	}
 	dir := filepath.Join(base, t.ID)
+	proxyFile := filepath.Join(dir, "update-proxy.env")
+	if t.UpdateProxy != "" {
+		if err := t.UpdateProxy.Validate(); err != nil {
+			return failure("failed", err)
+		}
+		if h.CheckProxyFile == nil {
+			return failure("failed", errors.New("本机维护单元缺少更新代理支持"))
+		}
+		if err = h.CheckProxyFile(ctx, unit, proxyFile); err != nil {
+			return failure("failed", err)
+		}
+	}
 	if err = os.Mkdir(dir, 0700); err != nil {
 		return failure("failed", err)
 	}
@@ -51,6 +64,10 @@ func (h Host) maintenance(ctx context.Context, journal string, t p.Task, r p.Rel
 	}
 	if err == nil {
 		err = f.Create(filepath.Join(dir, "payload"), r.Payload, 0400)
+	}
+	if err == nil && t.UpdateProxy != "" {
+		// Only these four validated variables enter the root-owned EnvironmentFile.
+		err = f.Create(proxyFile, []byte(strings.Join(t.UpdateProxy.Environment(), "\n")+"\n"), 0400)
 	}
 	if err != nil {
 		os.RemoveAll(dir)

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -138,6 +141,47 @@ func TestNativeMaintenanceReceivesOnlyCanonicalInputs(t *testing.T) {
 	}
 	if _, err := os.Stat(request); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("request left: %v", err)
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.IsAbs() || r.URL.Host != "127.0.0.1:1" || r.URL.Path != "/maintenance" {
+			t.Errorf("unexpected maintenance download: %s", r.URL)
+		}
+		w.Write([]byte("signed-version"))
+	}))
+	defer proxy.Close()
+	task.UpdateProxy = p.UpdateProxy(proxy.URL)
+	if res := host.maintenance(context.Background(), root, task, release); res.Status != "failed" || starts != 1 {
+		t.Fatal("missing proxy drop-in must block the start", res)
+	}
+	file := filepath.Join(request, "update-proxy.env")
+	host.CheckProxyFile = func(_ context.Context, got, path string) error {
+		if got != unit || path != file {
+			t.Fatalf("unexpected proxy scope: %s %s", got, path)
+		}
+		return nil
+	}
+	host.Systemctl = func(ctx context.Context, args ...string) error {
+		st, err := os.Stat(file)
+		if err != nil || st.Mode().Perm() != 0400 {
+			t.Fatalf("proxy file: %v %v", st, err)
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil || string(raw) != strings.Join(task.UpdateProxy.Environment(), "\n")+"\n" {
+			t.Fatalf("proxy variables: %s %v", raw, err)
+		}
+		// Run the same HTTP client as the external tool maintainer with only
+		// the environment lines its systemd instance is configured to load.
+		cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-c", `import urllib.request
+with urllib.request.urlopen("http://127.0.0.1:1/maintenance", timeout=3) as response:
+    assert response.read() == b"signed-version"`)
+		cmd.Env = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		return cmd.Run()
+	}
+	if res := host.maintenance(context.Background(), root, task, release); res.Status != "succeeded" {
+		t.Fatal(res)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("proxy file left: %v", err)
 	}
 }
 

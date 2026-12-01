@@ -102,6 +102,8 @@ Agent 在 `probe` 判定工具尚未安装时会跳过自定义动作。如果�
 
 原生维护单元可以从 `/var/lib/pto-executor/requests/%i/` 读取只读的 `task.json` 和已验签的 `payload`。其中 `%i` 是 systemd 实例的任务 ID。由本机预置实现处理输入、校验原生配置并实施操作。处理 `apply-config` 时在写锁内核对 `expected` 和任务指定的目标版本。成功后执行器清理这些输入，结果无法确认时保留现场。
 
+如果管理员设置了节点更新代理，普通适配器和相应的 `pto-maint-…@.service` 实例都能读取 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`。调用下载程序时保留这些环境变量，或使用能读取它们的 HTTP 客户端。执行器为每个任务单独生成只读的 `update-proxy.env`，由配套 systemd 配置载入。工作流模板和工具配置无需重复填写地址。[设置节点代理](running.md#为每台主机设置更新代理)
+
 对这些动作，适配器先以普通账号检查运行条件，通过后返回 `succeeded` 交给执行器。受管 `install` 的适配器只上报 `preflight`，Agent 在调用执行器时记录 `install`，随后在 `verify` 调用 `probe` 核对已安装版本和实际运行版本。示例从当前服务进程写出的启动记录核对 systemd 的 InvocationID，`read-config` 读回托管字段。[示例适配器](../examples/managed-service/adapter.py) · [示例服务程序](../examples/managed-service/service)
 
 使用包含该协议的 CLI 在工具目录打包。在仓库根目录运行以下命令可生成示例包。正式发布时，使用新版 Center 下载的发布工作流，其 `PTO_PACK_VERSION` 对应 Center 的正式标签；开发构建可在本地用同一源码生成 CLI。

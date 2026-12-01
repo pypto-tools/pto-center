@@ -380,7 +380,7 @@ func TestToolPublisherScopeRotationAndLegacy(t *testing.T) {
 	if err != nil || !bytes.Equal(signed.Publisher.PublicKey, newKey.PublicKey) {
 		t.Fatal(err)
 	}
-	if _, err = s.nextForAgent(context.Background(), "old-agent", false); !errors.Is(err, sql.ErrNoRows) {
+	if _, err = s.nextForAgent(context.Background(), "old-agent", false, false); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("sent a repo-signed task to a legacy Agent", err)
 	}
 	var state, summary string
