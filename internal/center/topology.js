@@ -110,17 +110,27 @@ function createTopology() {
       const agent = tools?.get('pto-agent');
       reports.push(agent?.presence === 'present' ? agent : {tool: 'pto-agent'});
     }
-    const list = make('ul');
-    list.className = 'service-list managed-list';
-    list.setAttribute('aria-label', '已接入服务');
-    list.append(...reports.slice(0, 3).map(managedRow));
-    body.append(list);
+    const groups = {internal: [], external: [], unknown: []};
+    for (const report of reports) groups[installedCategory(report.tool, report.installedVersion)].push(report);
+    const nonempty = Object.entries(groups).filter(([, items]) => items.length);
+    function appendLists(parent, limit) {
+      let remaining = limit;
+      nonempty.forEach(([kind, items], i) => {
+        // Reserve a row for each remaining category in the three-item card preview.
+        const count = Math.min(items.length, remaining - (nonempty.length - i - 1));
+        remaining -= count;
+        const title = make('h3', categoryNames[kind] + ' · ' + items.length), list = make('ul');
+        title.className = 'managed-category';
+        list.className = 'service-list managed-list' + (parent === body ? '' : ' dialog-services');
+        list.setAttribute('aria-label', categoryNames[kind]);
+        list.append(...items.slice(0, count).map(managedRow));
+        parent.append(title, list);
+      });
+    }
+    appendLists(body, 3);
     if (reports.length > 3) {
       const all = button('查看全部 ' + reports.length + ' 项', () => {
-        const root = modal(node.name + ' · 已接入服务'), full = make('ul');
-        full.className = 'service-list dialog-services managed-list';
-        full.append(...reports.map(managedRow));
-        root.append(full);
+        appendLists(modal(node.name + ' · 已接入服务'), reports.length);
       });
       all.className = 'service-open';
       all.dataset.control = 'managed';
@@ -171,9 +181,9 @@ function createTopology() {
     const footer = make('div'), sampled = make('span', sampleLabel(node)), link = make('a', core ? '主机清单' : '该机工具');
     footer.className = 'detail-foot';
     sampled.title = node.statusAt ? dateText(node.statusAt) : '尚未收到主机状态';
-    link.href = '#hosts';
+    link.href = core ? '#hosts' : '#hosts/' + node.name;
     link.dataset.control = 'inventory';
-    link.onclick = () => { hostGroups.clear(); el('fleet-filter').value = core ? '' : node.name; fleetTable(); };
+    if (core) link.onclick = () => { hostGroups.clear(); el('fleet-filter').value = ''; };
     footer.append(sampled, link);
     body.append(footer);
     return body;
@@ -464,7 +474,7 @@ function createTopology() {
     update(next) {
       state = next;
       const installed = next.inventory.filter(o => o.presence === 'present')
-        .map(o => [o.node, o.tool, o.installedVersion, o.runningVersion, o.seen]);
+        .map(o => [o.node, o.tool, o.installedVersion, o.runningVersion, o.seen, installedCategory(o.tool, o.installedVersion)]);
       // Age can cross the stale threshold even if the server's snapshot has not changed.
       const signature = JSON.stringify([next.nodes, next.centerStatus, next.centerStatusAt, next.centerUpdate?.running, installed, Math.floor(Date.now() / 15000)]);
       if (signature !== lastState || focusOnShow) { lastState = signature; render(); }

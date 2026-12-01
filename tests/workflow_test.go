@@ -20,6 +20,11 @@ import (
 // Use a real CLI whose --version is read back from the installed executable.
 func (l *lab) cliBundle(id, version string, install bool) (p.Tool, []byte) {
 	l.t.Helper()
+	return l.cliBundleFrom(id, version, install, "pypto-tools/pto-center")
+}
+
+func (l *lab) cliBundleFrom(id, version string, install bool, repository string) (p.Tool, []byte) {
+	l.t.Helper()
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join("../examples/demo-info", name))
 		if err != nil {
@@ -32,6 +37,7 @@ func (l *lab) cliBundle(id, version string, install bool) (p.Tool, []byte) {
 		l.t.Fatal(err)
 	}
 	m.ID = id
+	m.Source.Repository = repository
 	if !install {
 		m.Capabilities = []string{"probe"}
 	}
