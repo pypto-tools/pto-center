@@ -1,6 +1,7 @@
 'use strict';
 const publisherPage = (() => {
   const checking = new Set();
+  let bindings = [];
   const status = {pending: ['待验证发布包', 'wait'], verified: ['签名已验证', 'ok'], failed: ['验证失败', 'error']};
   function link(text, href) {
     const a = make('a', text);
@@ -15,6 +16,7 @@ const publisherPage = (() => {
     return wrapper;
   }
   function render(rows, admin) {
+    bindings = rows;
     const list = el('publisher-list');
     el('publisher-empty').hidden = rows.length > 0;
     list.hidden = !rows.length;
@@ -24,6 +26,7 @@ const publisherPage = (() => {
       const source = make('div');
       source.className = 'stack';
       source.append(make('strong', k.tool), link(k.repository, 'https://github.com/' + k.repository));
+      if (k.repositoryKey) source.append(make('small', '同仓共用密钥'));
       const result = make('div');
       result.className = 'stack';
       result.append(badge(...(status[k.state] || status.pending)));
@@ -71,6 +74,10 @@ const publisherPage = (() => {
     repo.value = current?.repository || '';
     tool.disabled = repo.disabled = Boolean(current);
     root.append(field('工具 ID', tool), field('GitHub 仓库', repo));
+    const shared = make('input');
+    shared.type = 'checkbox';
+    shared.checked = Boolean(current?.repositoryKey);
+    root.append(field('与此仓库明确登记的工具共用密钥', shared));
     if (current) root.append(make('p', '新版本将使用新公钥。已登记版本继续使用各自发布时的公钥。'));
     function identity() {
       const id = tool.value.trim(), repository = repo.value.trim();
@@ -78,7 +85,7 @@ const publisherPage = (() => {
           !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(repository)) {
         throw Error('请填写业务工具 ID 和 GitHub owner/repository');
       }
-      return {tool: id, repository};
+      return shared.checked ? {tool: id, repository, repositoryKey: true} : {tool: id, repository};
     }
     const generate = button('生成工具密钥', async () => {
       const k = identity();
@@ -105,10 +112,35 @@ const publisherPage = (() => {
         if (!/^[A-Za-z0-9+/]{43}=$/.test(publicKey)) throw Error('请填写 Base64 编码的 32 字节 Ed25519 公钥');
         stage(root, {...k, publicKey}, '', current);
       }));
-    root.append(generate, useExisting);
+    const reuse = make('select');
+    const reuseField = field('使用已登记的仓库公钥', reuse);
+    const reuseButton = button('沿用此公钥', () => {
+      const k = identity();
+      if (!k.repositoryKey || !bindings.some(row => row.repositoryKey &&
+        row.repository.toLowerCase() === k.repository.toLowerCase() && row.publicKey === reuse.value)) {
+        throw Error('请选择该仓库已登记的共用公钥');
+      }
+      stage(root, {...k, publicKey: reuse.value}, '', current);
+    });
+    function refreshKeys() {
+      reuse.replaceChildren();
+      const keys = new Map(bindings.filter(row => row.repositoryKey &&
+        row.repository.toLowerCase() === repo.value.trim().toLowerCase()).map(row => [row.publicKey, row.fingerprint]));
+      for (const [key, fingerprint] of keys) {
+        const option = make('option', fingerprint);
+        option.value = key;
+        reuse.append(option);
+      }
+      reuseField.hidden = reuseButton.hidden = !shared.checked || keys.size === 0;
+    }
+    repo.addEventListener('input', refreshKeys);
+    shared.addEventListener('change', refreshKeys);
+    refreshKeys();
+    root.append(reuseField, reuseButton, generate, useExisting);
   }
   function stage(root, k, privateValue, current) {
     root.replaceChildren(make('p', k.tool + ' · ' + k.repository));
+    if (k.repositoryKey) root.append(make('p', '同仓共用密钥。Center 将验签 catalog/' + k.tool + '.json。'));
     let saved;
     if (privateValue) {
       const secret = make('input');

@@ -2,6 +2,7 @@ package center
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,33 +130,60 @@ func (s *Server) checkPublisher(ctx context.Context, tool string, force bool) (P
 			return k, errPublisherChanged
 		}
 	}
-	return readPublisher(s.Store.db.QueryRow("SELECT "+publisherCols+" FROM tool_publishers WHERE tool=? AND key=?", tool, k.PublicKey))
+	k, err = readPublisher(s.Store.db.QueryRow("SELECT "+publisherCols+" FROM tool_publishers WHERE tool=? AND key=?", tool, k.PublicKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return k, errPublisherChanged
+	}
+	return k, err
 }
 
 func (s *Server) checkPublisherRelease(ctx context.Context, k PublisherInfo, force bool) error {
-	r, err := s.latestRelease(ctx, k.Repository)
-	if err != nil {
-		return err
+	var raw []byte
+	check := publisherCheck{ToolPublisher: k.ToolPublisher}
+	if k.RepositoryKey {
+		path := "catalog/" + k.Tool + ".json"
+		revision, err := s.latestPathCommit(ctx, k.Repository, path)
+		if err != nil {
+			return err
+		}
+		if !force && k.State == "verified" && k.catalogCommit == revision {
+			return s.confirmUnchangedPublisher(k)
+		}
+		check.catalogCommit = revision
+		raw, err = s.githubBundle(ctx, k.Repository, revision, path, p.MaxBundle)
+		if err != nil {
+			return err
+		}
+	} else {
+		r, err := s.latestRelease(ctx, k.Repository)
+		if err != nil {
+			return err
+		}
+		a, err := r.asset(k.Tool)
+		if err != nil {
+			return err
+		}
+		check.tag = r.Tag
+		if !force && k.State == "verified" && k.Version == r.Tag && k.assetHash != "" && a.Digest == "sha256:"+k.assetHash {
+			return s.confirmUnchangedPublisher(k)
+		}
+		raw, err = s.releaseAsset(ctx, k.Repository, a, p.MaxBundle)
+		if err != nil {
+			return err
+		}
+		if a.Digest != "" && a.Digest != "sha256:"+p.Hash(raw) {
+			return errors.New("发布附件与 GitHub 返回的摘要不一致")
+		}
 	}
-	a, err := r.asset(k.Tool)
-	if err != nil {
-		return err
-	}
-	if !force && k.Version == r.Tag && k.assetHash != "" && a.Digest == "sha256:"+k.assetHash {
-		_, err = s.Store.db.Exec("UPDATE tool_publishers SET state='verified',checked=?,message='' WHERE tool=? AND key=?", time.Now().Unix(), k.Tool, k.PublicKey)
-		return err
-	}
-	raw, err := s.releaseAsset(ctx, k.Repository, a, p.MaxBundle)
-	if err != nil {
-		return err
-	}
-	if a.Digest != "" && a.Digest != "sha256:"+p.Hash(raw) {
-		return errors.New("发布附件与 GitHub 返回的摘要不一致")
-	}
-	_, err = s.Store.registerChecked(raw, nil, nil, &publisherCheck{k.ToolPublisher, r.Tag})
+	_, err := s.Store.registerChecked(raw, nil, nil, &check)
 	if err == nil {
 		s.wake()
 	}
+	return err
+}
+
+func (s *Server) confirmUnchangedPublisher(k PublisherInfo) error {
+	_, err := s.Store.db.Exec("UPDATE tool_publishers SET state='verified',checked=?,message='' WHERE tool=? AND key=?", time.Now().Unix(), k.Tool, k.PublicKey)
 	return err
 }
 
@@ -194,22 +222,28 @@ func (s *Server) registerSource(raw []byte, repo, commit, path string, expected 
 	}
 	return s.Store.register(raw, &SourceRecord{Repository: repo, Path: path, Commit: commit}, expected)
 }
-func (s *Server) syncOne(ctx context.Context, r SourceRecord) error {
-	raw, err := s.github(ctx, "https://api.github.com/repos/"+r.Repository+"/commits?per_page=1&path="+url.QueryEscape(r.Path), "application/vnd.github+json", 128<<10)
+func (s *Server) latestPathCommit(ctx context.Context, repo, path string) (string, error) {
+	raw, err := s.github(ctx, "https://api.github.com/repos/"+repo+"/commits?per_page=1&path="+url.QueryEscape(path), "application/vnd.github+json", 128<<10)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var commits []struct {
 		SHA string `json:"sha"`
 	}
 	if json.Unmarshal(raw, &commits) != nil || len(commits) == 0 || !commitName.MatchString(commits[0].SHA) {
-		return errors.New("no valid commit for registered bundle")
+		return "", errors.New("no valid commit for registered bundle")
 	}
-	revision := commits[0].SHA
+	return commits[0].SHA, nil
+}
+func (s *Server) syncOne(ctx context.Context, r SourceRecord) error {
+	revision, err := s.latestPathCommit(ctx, r.Repository, r.Path)
+	if err != nil {
+		return err
+	}
 	if revision == r.Commit {
 		return nil
 	}
-	raw, err = s.githubBundle(ctx, r.Repository, revision, r.Path)
+	raw, err := s.githubBundle(ctx, r.Repository, revision, r.Path, p.MaxAgentBundle)
 	if err != nil {
 		return err
 	}

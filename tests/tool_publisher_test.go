@@ -2,6 +2,8 @@ package tests_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +22,54 @@ import (
 type releaseTransport func(*http.Request) (*http.Response, error)
 
 func (f releaseTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBrowserReuseRepositoryPublisherKey(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME for browser publisher registration")
+	}
+	l := newLab(t)
+	key, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo = "example/external-tools"
+	if code := l.request("admin", "POST", "/api/tool-publisher", map[string]any{
+		"tool": "first", "repository": repo, "publicKey": key, "repositoryKey": true,
+	}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.submitLogin("admin", "test-admin")
+	d.wait(`document.querySelector('#publisher-list').innerText.includes('同仓共用密钥')`)
+	d.eval(`document.querySelector('#new-publisher').click();
+	  const dialog = document.querySelector('#dialog');
+	  const formButton = text => [...dialog.querySelectorAll('button')].find(b => b.textContent === text);
+	  const repo = dialog.querySelector('input[placeholder="pypto-tools/pto-system-doctor"]');
+	  const setRepo = name => {repo.value = name; repo.dispatchEvent(new Event('input'));};
+	  dialog.querySelector('input[placeholder="pto-system-doctor"]').value="second";
+	  dialog.querySelector('input[type=checkbox]').click();
+	  setRepo("different/repo"); true`)
+	d.wait(`formButton('沿用此公钥').hidden && dialog.querySelector('select').options.length === 0`)
+	d.eval(`setRepo("Example/External-Tools"); true`)
+	d.wait(`!formButton('沿用此公钥').hidden && dialog.querySelector('select').options.length === 1`)
+	d.eval(`formButton('沿用此公钥').click(); true`)
+	d.wait(`dialog.innerText.includes('catalog/second.json') && !dialog.querySelector('input[type=password]')`)
+	d.eval(`formButton('登记公钥').click(); true`)
+	d.wait(`!dialog.open && document.querySelector('#publisher-list').innerText.includes('second')`)
+	state, err := l.store.State()
+	if err != nil || len(state.Publishers) != 2 {
+		t.Fatal(err, len(state.Publishers))
+	}
+	for _, k := range state.Publishers {
+		if !k.RepositoryKey || k.Repository != repo || !bytes.Equal(k.PublicKey, key) {
+			t.Fatal("incorrect shared key", k)
+		}
+	}
+}
 
 func TestBrowserToolPublisherToAgent(t *testing.T) {
 	chrome := os.Getenv("PTO_CHROME")
