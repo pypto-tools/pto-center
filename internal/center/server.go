@@ -56,6 +56,9 @@ var toolReleaseWorkflow []byte
 //go:embed style.css
 var css []byte
 
+//go:embed favicon.ico
+var favicon []byte
+
 type Server struct {
 	Store           *Store
 	Supervised      bool
@@ -144,6 +147,11 @@ func (s *Server) AdminHandler() http.Handler {
 			case "/style.css":
 				w.Header().Set("Content-Type", "text/css")
 				w.Write(css)
+				return
+			case "/favicon.ico":
+				w.Header().Set("Content-Type", "image/x-icon")
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				w.Write(favicon)
 				return
 			case "/notices.js":
 				w.Header().Set("Content-Type", "application/javascript")

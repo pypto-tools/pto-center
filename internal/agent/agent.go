@@ -630,6 +630,12 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 	if o.Capabilities != nil && !slices.Contains(o.Capabilities, t.Action) {
 		return end("skipped", "本机工具版本不支持该动作")
 	}
+	if reason := p.VersionActionProblem(o.Installed, t.Version, t.Action); reason != "" {
+		return end("conflict", reason)
+	}
+	if t.Action == "rollback" && o.Installed == t.Version && o.Running == t.Version {
+		return end("skipped", "当前版本已生效")
+	}
 	if t.Action == "update" && o.Installed == t.Version {
 		if o.Running == t.Version {
 			return end("skipped", "当前版本已生效")

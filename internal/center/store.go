@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	_ "github.com/mattn/go-sqlite3"
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
@@ -389,10 +390,39 @@ type State struct {
 	CenterStatusAt int64           `json:"centerStatusAt,omitempty"`
 	Nodes          []Node          `json:"nodes"`
 	Tools          []p.Tool        `json:"tools"`
+	VersionOrder   map[string]int  `json:"versionOrder"`
 	Inventory      []Observation   `json:"inventory"`
 	Tasks          []Record        `json:"tasks"`
 	MoreTasks      bool            `json:"moreTasks"`
 	Rollouts       []RolloutInfo   `json:"rollouts"`
+}
+
+// Ranks let the browser compare any selected release with the current inventory using
+// the server's SemVer rules. Aliases have equal rank. Unordered labels have no entry.
+func versionOrder(tools []p.Tool, inventory []Observation) map[string]int {
+	labels := map[string]bool{}
+	for _, tool := range tools {
+		labels[tool.Version] = true
+	}
+	for _, o := range inventory {
+		labels[o.Installed] = true
+	}
+	var versions []*semver.Version
+	for label := range labels {
+		if version, err := semver.NewVersion(label); err == nil {
+			versions = append(versions, version)
+		}
+	}
+	slices.SortFunc(versions, (*semver.Version).Compare)
+	order := make(map[string]int, len(versions))
+	rank := 0
+	for i, v := range versions {
+		if i == 0 || !v.Equal(versions[i-1]) {
+			rank++
+		}
+		order[v.Original()] = rank
+	}
+	return order
 }
 
 func (s *Store) State() (State, error) {
@@ -458,6 +488,7 @@ func (s *Store) State() (State, error) {
 	if err != nil {
 		return out, err
 	}
+	out.VersionOrder = versionOrder(out.Tools, out.Inventory)
 	if out.Rollouts, err = s.listRollouts(); err == nil {
 		out.Tasks, out.MoreTasks, err = s.History(0)
 	}
@@ -594,7 +625,7 @@ func (s *Store) preview(actor string, readOnly bool, in Selection, rollout *Roll
 		if err = s.checkExecutorGrant(tx, tool, t); err != nil {
 			return plan, err
 		}
-		if err = checkAgentTarget(tx, t); err != nil {
+		if err = checkTaskTarget(tx, t); err != nil {
 			return plan, err
 		}
 		t.Params = in.Params
@@ -662,7 +693,7 @@ func (s *Store) Publish(actor, id string) (Plan, error) {
 				return plan, err
 			}
 		}
-		if err = checkAgentTarget(tx, t); err != nil {
+		if err = checkTaskTarget(tx, t); err != nil {
 			return plan, err
 		}
 		if t.Action == "apply-config" {
@@ -878,8 +909,8 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 				rejected.Status = "unknown"
 			}
 		}
-		if err := checkAgentTarget(tx, t); err != nil {
-			if !errors.Is(err, errAgentTarget) {
+		if err := checkTaskTarget(tx, t); err != nil {
+			if !errors.Is(err, errTaskTarget) {
 				return t, err
 			}
 			rejected = p.Result{Status: "failed", Summary: err.Error()}

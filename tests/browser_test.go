@@ -204,10 +204,13 @@ func TestBrowserWebLogin(t *testing.T) {
 	d := startBrowser(t, chrome)
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
 	d.wait(`location.pathname === '/login' && !!document.getElementById('login-form') && !document.getElementById('tool')`)
+	d.wait(`document.querySelector('link[rel=icon]')?.href === document.querySelector('.brand-mark')?.src &&
+		document.querySelector('.brand-mark').naturalWidth > 0`)
 	d.submitLogin("admin", "incorrect")
 	d.wait(`document.querySelector('#login-message').textContent.includes('账号或密码错误') && !document.querySelector('#password').value`)
 	d.submitLogin("viewer", "test-viewer")
 	d.wait(`location.pathname === '/' && location.hash === '#tools' && document.querySelector('#role')?.textContent === '只读用户' && document.querySelector('#new-publisher').hidden`)
+	d.wait(`document.querySelector('header .brand-mark')?.naturalWidth > 0`)
 	d.call("Page.reload", map[string]any{})
 	d.wait(`document.querySelector('#role')?.textContent === '只读用户'`)
 	d.eval(`document.querySelector('#logout').click(); true`)
@@ -215,6 +218,49 @@ func TestBrowserWebLogin(t *testing.T) {
 	d.call("Page.reload", map[string]any{})
 	d.submitLogin("admin", "test-admin")
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
+}
+
+func TestBrowserVersionActions(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test version selection")
+	}
+	l := newLab(t)
+	older := l.bundle("v0.2.2")
+	middle := l.bundle("v0.2.10")
+	newer := l.bundle("v0.3.0")
+	l.add("canary-a", older)
+	l.add("canary-b", older)
+	l.run(older, "install", []string{"canary-a"}, nil, nil, "succeeded")
+	l.run(newer, "install", []string{"canary-b"}, nil, nil, "succeeded")
+	ui := httptest.NewServer(l.svc.AdminHandler())
+	defer ui.Close()
+	d := startBrowser(t, chrome)
+	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
+	d.submitLogin("admin", "test-admin")
+	d.wait(`!!document.querySelector('#actions [data-action=probe]')`)
+	d.eval(`const op = id => document.querySelector('#actions [data-action="' + id + '"]');
+		const node = id => document.querySelector('#targets [data-target="' + id + '"]');
+		const release = digest => {const s = document.querySelector('#tool'); s.value=digest; s.dispatchEvent(new Event('change'));};
+		const allowed = (up, down) => op('update').disabled === !up && op('rollback').disabled === !down; true`)
+	d.eval(fmt.Sprintf(`release(%q); true`, middle.Digest))
+	d.wait(`allowed(true, true)`)
+	d.eval(`node('canary-b').click(); true`)
+	d.wait(`allowed(false, true) && node('canary-b').checked`)
+	d.eval(`node('canary-a').click(); true`)
+	d.wait(`allowed(false, false) && op('probe').getAttribute('aria-pressed') === 'true' &&
+		document.querySelector('#selection-summary').textContent.includes('请分别选择')`)
+	d.eval(`node('canary-b').click(); true`)
+	d.wait(`allowed(true, false) && node('canary-a').checked`)
+	d.eval(fmt.Sprintf(`release(%q); true`, older.Digest))
+	d.wait(`allowed(false, false) && node('canary-a').checked &&
+		document.querySelector('#selection-summary').textContent.includes('已是目标版本')`)
+	d.eval(`document.querySelector('#none').click(); true`)
+	d.wait(`allowed(false, true)`)
+	d.eval(`op('rollback').click(); true`)
+	d.wait(`node('canary-a').disabled && !node('canary-b').disabled`)
+	d.eval(`node('canary-b').click(); document.querySelector('#preview').click(); true`)
+	d.wait(`document.querySelector('#dialog[open]')?.innerText.includes('回退版本')`)
 }
 
 func TestBrowserTransientNotifications(t *testing.T) {

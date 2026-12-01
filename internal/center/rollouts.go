@@ -97,6 +97,9 @@ func updateStatus(enrolled bool, raw []byte, version string, platforms []string)
 		return "安装状态未知", false, nil
 	}
 	atTarget = inv.Installed == version && inv.Running == version
+	if reason := p.VersionActionProblem(inv.Installed, version, "update"); reason != "" {
+		return reason, atTarget, nil
+	}
 	if platforms != nil {
 		return agentTargetReason(&inv, platforms, "update"), atTarget, nil
 	}

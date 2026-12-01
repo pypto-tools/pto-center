@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>登录 · PTO Center</title>
+    <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 24x24 32x32 48x48 64x64">
     <link rel="stylesheet" href="/style.css">
     <script defer src="/notices.js"></script>
     <script defer src="/login.js"></script>
@@ -11,7 +12,7 @@
   <body>
     <main id="sign-in" class="sign-in">
       <div class="sign-in-card">
-        <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>PTO <strong>Center</strong></span></div>
+        <div class="brand"><img class="brand-mark" src="/favicon.ico" alt="" width="28" height="28"><span>PTO <strong>Center</strong></span></div>
         <h1>登录控制台</h1>
         <form id="login-form" method="post" action="/api/login">
           <label for="username">账号</label>
@@ -29,7 +30,7 @@
     <header class="masthead">
       <div class="brand-row">
         <a class="brand" href="#fleet" aria-label="PTO Center 控制中心">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <img class="brand-mark" src="/favicon.ico" alt="" width="28" height="28">
           <span>PTO <strong>Center</strong></span>
         </a>
         <button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><span class="sidebar-icon" aria-hidden="true"></span></button>
@@ -120,7 +121,7 @@
         </div>
         <div class="panel" id="tool-publishers">
           <div class="panel-head"><h2>工具发布密钥</h2>
-            <div><button type="button" id="download-workflow">下载发布工作流</button>
+            <div class="panel-actions"><button type="button" id="download-workflow">下载发布工作流</button>
               <button type="button" id="new-publisher" class="admin" hidden>接入工具</button></div>
           </div>
           <p class="empty" id="publisher-empty">尚未登记工具公钥。接入工具后，可在这里验证仓库发布的签名包。</p>
@@ -134,7 +135,7 @@
         </div>
         <div id="operations" class="workbench" hidden>
           <div class="panel target-panel">
-            <div class="panel-head"><h2>目标机器</h2><span class="count" id="selected-count" role="status"></span></div>
+            <div class="panel-head"><h2>目标机器</h2><span class="count" id="selected-count"></span></div>
             <div class="target-controls">
               <input id="filter" type="search" placeholder="搜索机器或分组" aria-label="筛选机器">
               <details id="target-groups" class="group-picker"><summary>分组</summary><div class="group-menu"></div></details>
@@ -150,7 +151,7 @@
             <div id="actions" class="action-list" role="group" aria-label="选择操作"></div>
             <div id="inputs"></div>
             <div class="publish-bar">
-              <span id="selection-summary"></span>
+              <span id="selection-summary" role="status"></span>
               <button id="preview" class="primary" disabled>预览逐机任务</button>
             </div>
           </div>

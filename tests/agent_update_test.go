@@ -175,6 +175,14 @@ func TestManagedAgentSwitchAndRecovery(t *testing.T) {
 		t.Fatal("missing verified Agent receipt", got, rollout)
 	}
 	version("v2")
+	for _, wrong := range []center.Selection{
+		{Bundle: prev.Digest, Action: "update", Nodes: target},
+		{Bundle: mislabelled.Digest, Action: "rollback", Nodes: target},
+	} {
+		if code := l.request("admin", "POST", "/api/preview", wrong, nil); code != http.StatusBadRequest {
+			t.Fatal("accepted Agent change in the wrong direction", wrong.Action, code)
+		}
+	}
 	if !strings.Contains(first[0].Result.Summary, "重新连接") {
 		t.Fatal(first)
 	}
