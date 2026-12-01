@@ -21,7 +21,7 @@ function createWorkflowPage() {
         if (checked) selected.set(n.name, n.registration); else selected.delete(n.name);
         selectionSummary();
       });
-      label.firstChild.disabled = starting;
+      label.firstChild.disabled = !!pendingStart;
       label.append(make('small', groupText(n)), connectionBadge(n));
       return label;
     });
@@ -33,21 +33,28 @@ function createWorkflowPage() {
   function selectionSummary() {
     const hidden = state.nodes.filter(n => selected.has(n.name) && !hostMatches(n, el('wf-filter').value)).length;
     const summary = el('wf-selection');
-    summary.textContent = '已选 ' + selected.size + ' 台' + (hidden ? '，其中 ' + hidden + ' 台在筛选外' : '');
-    summary.title = [...selected.keys()].sort().join('、');
-    el('wf-start').disabled = !template || !selected.size || starting || state.role !== 'admin';
+    summary.textContent = pendingStart ? '上次提交的 ' + pendingStart.nodes.length + ' 台主机' :
+      '已选 ' + selected.size + ' 台' + (hidden ? '，其中 ' + hidden + ' 台在筛选外' : '');
+    summary.title = (pendingStart?.nodes || [...selected.keys()].sort()).join('、');
+    const start = el('wf-start');
+    start.textContent = pendingStart && !starting ? '重试上次运行' : '运行工作流';
+    start.disabled = starting || state.role !== 'admin' || (!pendingStart && (!template || !selected.size));
+    templates.disabled = !catalog.templates.length || !!pendingStart;
+    el('wf-edit').disabled = !template || !!pendingStart;
+    el('wf-new').disabled = !!pendingStart;
   }
   function renderTemplate(chosenByUser = false) {
-    const current = catalog.templates.find(w => w.id === templates.value);
+    const current = pendingStart ? template : catalog.templates.find(w => w.id === templates.value);
     if (template && (template.id !== current?.id || template.revision !== current?.revision)) {
       if (!chosenByUser) selected.clear();
-      pendingStart = null;
     }
     template = current;
     el('wf-empty').hidden = !!template;
     el('wf-plan').hidden = !template;
-    el('wf-edit').disabled = !template || starting;
-    if (!template) return;
+    if (!template) {
+      selectionSummary();
+      return;
+    }
     el('wf-revision').textContent = '修订 ' + template.revision;
     el('wf-steps').replaceChildren(...template.steps.map(step => {
       const row = make('li', step.tool);
@@ -129,7 +136,6 @@ function createWorkflowPage() {
     catalog = data;
     cursors = next;
     selectOptions(templates, catalog.templates.map(w => [w.id, w.name]), preferredTemplate || templates.value);
-    if (starting) templates.disabled = true;
     renderTemplate();
     selectOptions(runs, catalog.runs.map(r =>
       [r.id, r.name + ' · 修订 ' + r.revision + ' · ' + dateText(r.created) + ' · ' + r.nodeCount + ' 台 · ' + r.id.slice(0, 8)]),
@@ -143,25 +149,30 @@ function createWorkflowPage() {
   }
   async function start(report) {
     if (el('wf-start').disabled) return;
-    const nodes = [...selected.keys()].sort();
-    const input = {workflow: template.id, revision: template.revision, nodes, registrations: nodes.map(n => selected.get(n))};
-    const key = JSON.stringify(input);
-    if (pendingStart?.key !== key) {
+    if (!pendingStart) {
+      const nodes = [...selected.keys()].sort();
       const bytes = crypto.getRandomValues(new Uint8Array(32));
-      pendingStart = {key, id: Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')};
+      pendingStart = {workflow: template.id, revision: template.revision, nodes, registrations: nodes.map(n => selected.get(n)),
+        requestId: Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')};
     }
+    const input = pendingStart;
     starting = true;
-    templates.disabled = true;
     renderTargets();
     try {
-      const run = await api('workflow-run', {...input, requestId: pendingStart.id});
+      const run = await api('workflow-run', input);
+      if (run?.id !== input.requestId) throw Error('无法核实工作流运行编号，请重试上次运行。');
       pendingStart = null;
       selected.clear();
       report('已向 ' + input.nodes.length + ' 台主机下发工作流，可在运行记录中查看进度。');
       await refresh([0], input.workflow, run.id);
+    } catch (err) {
+      if (pendingStart && [400, 404, 409].includes(err.status)) {
+        pendingStart = null;
+        selected.clear();
+      }
+      throw err;
     } finally {
       starting = false;
-      templates.disabled = !catalog.templates.length;
       renderTemplate();
     }
   }
@@ -304,10 +315,11 @@ function createWorkflowPage() {
   return {
     refresh,
     forNode(node) {
-      selected.clear();
-      selected.set(node.name, node.registration);
-      pendingStart = null;
-      el('wf-filter').value = '';
+      if (!pendingStart) {
+        selected.clear();
+        selected.set(node.name, node.registration);
+        el('wf-filter').value = '';
+      }
       location.hash = 'workflows';
     }
   };

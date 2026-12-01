@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -63,6 +64,10 @@ func TestInterruptedExecutorUpgrade(t *testing.T) {
 				write(file.path, old[name], file.mode)
 			}
 			manifest := files[len(files)-1]
+			targetDigests := maps.Clone(digests)
+			for name, data := range next {
+				targetDigests[name] = p.Hash(data)
+			}
 			old["executor-installed.json"], _ = json.Marshal(digests)
 			write(manifest.path, old["executor-installed.json"], manifest.mode)
 			worker := files[0].path
@@ -120,6 +125,13 @@ func TestInterruptedExecutorUpgrade(t *testing.T) {
 				data, err := os.ReadFile(file.path)
 				if err != nil || string(data) != string(expected[filepath.Base(file.path)]) {
 					t.Fatal("unexpected recovered file", file.path, err)
+				}
+			}
+			if scenario == "receipt-committed" {
+				raw, err := os.ReadFile(manifest.path)
+				var actual map[string]string
+				if err != nil || json.Unmarshal(raw, &actual) != nil || !maps.Equal(actual, targetDigests) {
+					t.Fatalf("unexpected installed digests after recovery: %v (%v)", actual, err)
 				}
 			}
 		})

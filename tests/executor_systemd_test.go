@@ -240,4 +240,69 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 		agentInvocation != manager("show", "--property=InvocationID", "--value", "pto-agent.service") {
 		t.Fatal("rollback did not restore the executor and preserve the Agent and bootstrap")
 	}
+
+	// Re-enroll through the installed Agent unit after another independent
+	// executor upgrade. No single original installer contains these two versions.
+	l.run(newer, "update", nodes, nil, nil, "succeeded")
+	manager("stop", "pto-agent.service")
+	if code := l.request("admin", "POST", "/api/delete-node", map[string]any{"name": node, "registration": 1}, nil); code != 204 {
+		t.Fatal("remove the old registration", code)
+	}
+	invite, err = l.store.Invite(node, "CI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := filepath.Join(base, "state/credential")
+	receipt := filepath.Join(base, "config/enrolled.sha256")
+	oldKey := read(credential)
+	if string(read(receipt)) != p.Hash(oldKey) {
+		t.Fatal("initial installer receipt does not match the original credential")
+	}
+	for _, path := range []string{credential, receipt} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(invitePath, []byte(invite), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unitInvite := filepath.Join(base, "config/invite")
+	if out, err := exec.Command("install", "-o", "root", "-g", "pto-agent", "-m", "0640", invitePath, unitInvite).CombinedOutput(); err != nil {
+		t.Fatalf("place the new invitation: %s (%v)", out, err)
+	}
+	reconnected := func(s center.State) bool {
+		if len(s.Nodes) != 1 || s.Nodes[0].Registration != 2 || !s.Nodes[0].Online {
+			return false
+		}
+		for _, o := range s.Inventory {
+			if o.Node == node && o.Tool == p.AgentTool {
+				return o.Running == expectedVersion && o.ExecutorManaged && o.ExecutorVersion == newer.Version
+			}
+		}
+		return false
+	}
+	manager("start", "pto-agent.service")
+	l.until(reconnected)
+	key := read(credential)
+	if p.Hash(key) == p.Hash(oldKey) || !p.Digest.Match(key) {
+		t.Fatal("Agent did not generate a new credential")
+	}
+	digest, err := exec.Command("runuser", "-u", "pto-agent", "--", "sha256sum", "--", credential).Output()
+	if err != nil || len(strings.Fields(string(digest))) != 2 || strings.Fields(string(digest))[0] != p.Hash(key) {
+		t.Fatal("read new credential fingerprint as the Agent user", err)
+	}
+	if err := os.WriteFile(receipt, []byte(p.Hash(key)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(unitInvite); err != nil {
+		t.Fatal(err)
+	}
+	manager("stop", "pto-agent.service")
+	l.until(func(s center.State) bool { return len(s.Nodes) == 1 && !s.Nodes[0].Online })
+	manager("start", "pto-agent.service")
+	l.until(reconnected)
+	if string(read(receipt)) != p.Hash(read(credential)) || p.Hash(read(filepath.Join(base, "app/pto-executor"))) != p.Hash(candidate) ||
+		p.Hash(read(filepath.Join(base, "app/pto-executor-updater"))) != p.Hash(original) {
+		t.Fatal("re-enrollment changed the credential receipt, executor, or bootstrap")
+	}
 }

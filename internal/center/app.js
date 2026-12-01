@@ -45,7 +45,7 @@ async function api(path, body) {
   } catch {
     data = {error: text};
   }
-  if (!response.ok) throw Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(Error(data.error || response.statusText), {status: response.status});
   return data;
 }
 const labels = {

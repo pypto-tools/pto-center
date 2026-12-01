@@ -272,7 +272,34 @@ sudo systemctl enable --now pto-agent.service
 
 节点随即从主机清单和 Control Center 拓扑移除。原注册码和 Agent 凭据失效，同名机器可以重新注册并领取新的注册码。重新登记时可以重新选择分组，代理设置和工具盘点从本次登记开始。旧发布记录仍可查询，历史任务中的主机标注为「已删除」。
 
-新机器按首次接入流程使用新的注册码。在原机重新接入同名节点时，先停止 `pto-agent.service`。标准安装目录为 `/home/pypto-tools/pto-agent`，将其中的 `state/credential` 和已有的 `config/enrolled.sha256` 移到仅管理员可读的备份目录，再用与本机基础安装匹配的站点安装包接入。用 `--invite-file` 指向新注册码文件，安装包会生成新凭据。[首次接入一台 Agent](#首次接入一台-agent)
+新机器使用新的注册码完成[首次接入](#首次接入一台-agent)。原机重新接入同一 Center、同名节点时，可以直接通过已安装的标准 `pto-agent.service` 换发身份。该流程也适用于执行器已在网页独立升级的机器，Agent 和执行器都保留各自当前的版本。
+
+在 Center 重新登记同名节点，把新注册码保存为该机上的 `/root/pto-node.invite`（权限 `0600`）。以下命令在同一个 root Bash 会话中执行，先归档旧身份，再启动 Agent 登记。
+
+```bash
+set -eu
+umask 077
+base=/home/pypto-tools/pto-agent
+backup=$(mktemp -d /root/pto-node-identity.XXXXXX)
+systemctl stop pto-agent.service
+mv -- "$base/state/credential" "$backup/"
+if [ -e "$base/config/enrolled.sha256" ]; then
+    mv -- "$base/config/enrolled.sha256" "$backup/"
+fi
+install -o root -g pto-agent -m 0640 /root/pto-node.invite "$base/config/invite"
+systemctl start pto-agent.service
+```
+
+等 Center 的「主机清单」显示本次新登记的节点**在线**后，再执行下面的命令。它把新凭据的 SHA-256 写入标准安装包使用的登记收据，并移除已消费的注册码。重启后再次在 Center 确认节点在线。若首次连接失败，保留新生成的凭据，核对注册码和 Center 连接后再启动服务。
+
+```bash
+fingerprint=$(runuser -u pto-agent -- sha256sum -- "$base/state/credential")
+fingerprint=${fingerprint%% *}
+[[ $fingerprint =~ ^[0-9a-f]{64}$ ]]
+printf %s "$fingerprint" > "$base/config/enrolled.sha256"
+rm -- "$base/config/invite" /root/pto-node.invite
+systemctl restart pto-agent.service
+```
 
 排队任务显示「已取消」。已派发且尚无最终回执的任务显示「待核对」，需要在原机确认执行结果。包含原节点的未确认预览会失效。要在同名新节点运行原工作流或分批发布，请重新选择该机，发起新一轮操作。
 

@@ -2,6 +2,7 @@ package tests_test
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -155,8 +156,9 @@ func TestDeleteOnlineNode(t *testing.T) {
 	if code := l.request("admin", "POST", "/api/publish", map[string]string{"id": unpublished.ID}, nil); code != 409 {
 		t.Fatal("old preview published", code)
 	}
-	if code := l.request("admin", "POST", "/api/workflow-run", run, nil); code != 200 {
-		t.Fatal("lost idempotent historical workflow", code)
+	var replay struct{ ID string }
+	if code := l.request("admin", "POST", "/api/workflow-run", run, &replay); code != 200 || replay.ID != run.RequestID {
+		t.Fatal("lost idempotent historical workflow", code, replay.ID)
 	}
 	run.RequestID = center.Token()
 	for path, input := range map[string]any{
@@ -263,7 +265,16 @@ func TestBrowserDeleteNode(t *testing.T) {
 	d.wait(`!document.querySelector('#dialog').open && !!document.querySelector('#matrix a[href="#hosts/typo"]')`)
 	d.eval(`document.querySelector('#matrix a[href="#hosts/typo"]').click();true`)
 	d.wait(`!document.querySelector('#host-delete').hidden && location.hash==='#hosts/typo'`)
-	d.eval(`document.querySelector('#host-delete').click();document.querySelector('.confirm-delete').click();true`)
+	d.eval(`document.querySelector('#host-delete').click();
+	  window.deleteFetch=window.fetch;window.fetch=async(...args)=>{
+	    if(args[0]==='/api/delete-node') await new Promise(resolve=>window.releaseDelete=resolve);
+	    return window.deleteFetch(...args);
+	  };
+	  const confirmDelete=document.querySelector('.confirm-delete');
+	  window.activeDeleteColor=getComputedStyle(confirmDelete).backgroundColor;confirmDelete.click();true`)
+	d.wait(`typeof window.releaseDelete==='function' && confirmDelete.disabled &&
+	  getComputedStyle(confirmDelete).backgroundColor!==window.activeDeleteColor`)
+	d.eval(`window.fetch=window.deleteFetch;window.releaseDelete();true`)
 	d.wait(`location.hash==='#hosts' && !document.querySelector('#matrix a[href="#hosts/typo"]') && !!document.querySelector('#matrix a[href="#hosts/keep"]')`)
 	d.eval(`location.hash='fleet';true`)
 	d.wait(`!!document.querySelector('[data-name="keep"]') && !document.querySelector('[data-name="typo"]')`)
@@ -291,5 +302,88 @@ func TestBrowserDeleteNode(t *testing.T) {
 	d.wait(`document.querySelector('#dialog-notice').textContent.includes('节点登记已变更')`)
 	if err := l.store.Enroll("keep", fresh, center.Token()); err != nil {
 		t.Fatal("an older confirmation deleted the new registration", err)
+	}
+}
+
+func TestBrowserWorkflowReplayAfterNodeReplacement(t *testing.T) {
+	chrome := os.Getenv("PTO_CHROME")
+	if chrome == "" {
+		t.Skip("set PTO_CHROME to test lost workflow responses")
+	}
+	for _, tc := range []struct {
+		name      string
+		committed bool
+	}{{"lost-after-commit", true}, {"lost-before-commit", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			tool := l.bundle("v1")
+			template, err := l.store.SaveWorkflow(center.WorkflowDefinition{Name: "setup", Bundles: []string{tool.Digest}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			enroll := func(name string) {
+				t.Helper()
+				invite, err := l.store.Invite(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := l.store.Enroll(name, invite, center.Token()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			enroll("node-a")
+			enroll("node-b")
+			ui := httptest.NewServer(l.svc.AdminHandler())
+			defer ui.Close()
+			d := startBrowser(t, chrome)
+			d.call("Page.navigate", map[string]any{"url": ui.URL + "/#workflows"})
+			d.submitLogin("admin", "test-admin")
+			d.wait(`document.querySelectorAll('#wf-targets input:enabled').length===2`)
+			d.eval(fmt.Sprintf(`window.sent=[];window.realStartFetch=window.fetch;
+			  window.fetch=async(...args)=>{
+			    if(args[0]==='/api/workflow-run' && args[1]?.method==='POST'){
+			      sent.push(args[1].body);
+			      if(sent.length===1){
+			        if(%t) await realStartFetch(...args);
+			        throw Error('workflow response lost');
+			      }
+			    }
+			    return realStartFetch(...args);
+			  };
+			  for(const box of document.querySelectorAll('#wf-targets input')) box.click();
+			  document.querySelector('#wf-start').click();true`, tc.committed))
+			d.wait(`document.querySelector('#notice').innerText.includes('workflow response lost') && !document.querySelector('#wf-start').disabled`)
+			if code := l.request("admin", "POST", "/api/delete-node", map[string]any{"name": "node-b", "registration": 1}, nil); code != 204 {
+				t.Fatal(code)
+			}
+			enroll("node-b")
+			// A refresh, a template edit by another operator, and navigating from
+			// a different single-host shortcut must all preserve the original request.
+			_, err = l.store.SaveWorkflow(center.WorkflowDefinition{ID: template.ID, Revision: template.Revision, Name: "updated", Bundles: []string{tool.Digest}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.eval(`location.hash='hosts';document.querySelector('#refresh').click();true`)
+			d.wait(`state.nodes.some(n=>n.name==='node-b' && n.registration===2) && !!document.querySelector('button[aria-label="在 node-a 上运行工作流"]')`)
+			d.eval(`document.querySelector('button[aria-label="在 node-a 上运行工作流"]').click();true`)
+			d.wait(`location.hash==='#workflows' && document.querySelector('#wf-revision').textContent==='修订 1' &&
+			  document.querySelector('#wf-selection').title==='node-a、node-b' && document.querySelector('#wf-template').disabled &&
+			  [...document.querySelectorAll('#wf-targets input')].every(e=>e.disabled) && !document.querySelector('#wf-start').disabled`)
+			d.eval(`document.querySelector('#wf-start').click();true`)
+			d.wait(`sent.length===2 && sent[0]===sent[1] && JSON.parse(sent[0]).registrations.join(',')==='1,1'`)
+			if tc.committed {
+				d.wait(`document.querySelector('#wf-run').value===JSON.parse(sent[0]).requestId && document.querySelector('#wf-start').disabled`)
+			} else {
+				d.wait(`document.querySelector('#notice').innerText.includes('节点登记已变更') && document.querySelector('#wf-start').disabled &&
+				  document.querySelectorAll('#wf-targets input:checked').length===0 && !!document.querySelector('#wf-targets input:enabled')`)
+				d.eval(`document.querySelector('#wf-targets input[value="node-b"]').click();document.querySelector('#wf-start').click();true`)
+				d.wait(`sent.length===3 && document.querySelector('#wf-run').value===JSON.parse(sent[2]).requestId &&
+				  JSON.parse(sent[2]).requestId!==JSON.parse(sent[0]).requestId && JSON.parse(sent[2]).registrations.join(',')==='2'`)
+			}
+			catalog, err := l.store.Workflows(0)
+			if err != nil || len(catalog.Runs) != 1 {
+				t.Fatal("expected exactly one run", catalog.Runs, err)
+			}
+		})
 	}
 }

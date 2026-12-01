@@ -15,8 +15,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pypto-tools/pto-center/internal/agent"
 	"github.com/pypto-tools/pto-center/internal/center"
@@ -102,10 +104,17 @@ func TestExecutorWebUpgrade(t *testing.T) {
 	wrong := l.executorRelease("v3", next, units)
 	var stops atomic.Int32
 	var interruptRestore atomic.Bool
+	var workerMu sync.Mutex
 	var workerHTTP *http.Server
+	var closed bool
 	// This isolated system manager starts a Unix endpoint with the version
 	// reported by the installed executable. The disposable VM test uses systemctl.
 	manager := func(ctx context.Context, args ...string) error {
+		workerMu.Lock()
+		defer workerMu.Unlock()
+		if closed {
+			return http.ErrServerClosed
+		}
 		switch args[0] {
 		case "stop":
 			if stops.Load() == 2 && interruptRestore.CompareAndSwap(true, false) {
@@ -140,7 +149,12 @@ func TestExecutorWebUpgrade(t *testing.T) {
 	if err := manager(context.Background(), "start"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { workerHTTP.Close() })
+	t.Cleanup(func() {
+		workerMu.Lock()
+		defer workerMu.Unlock()
+		closed = true
+		workerHTTP.Close()
+	})
 	roots := x509.NewCertPool()
 	roots.AddCert(l.nodes.Certificate())
 	tlsConfig := &tls.Config{RootCAs: roots}
@@ -171,6 +185,7 @@ func TestExecutorWebUpgrade(t *testing.T) {
 				// The next delivery must recover from the persisted transaction.
 				w.Write(first.Body.Bytes())
 			default:
+				t.Error("interrupted recovery did not signal a restart")
 				http.Error(w, "recovery was not scheduled", 500)
 			}
 			return
@@ -185,6 +200,7 @@ func TestExecutorWebUpgrade(t *testing.T) {
 		again := httptest.NewRecorder()
 		updater.ServeHTTP(again, r)
 		if first.Code != again.Code || first.Body.String() != again.Body.String() {
+			t.Error("replaying an executor task returned a different receipt")
 			http.Error(w, "inconsistent replay", 500)
 			return
 		}
@@ -192,7 +208,14 @@ func TestExecutorWebUpgrade(t *testing.T) {
 		w.Write(again.Body.Bytes())
 	})}
 	go rootHTTP.Serve(ln)
-	t.Cleanup(func() { rootHTTP.Close() })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := rootHTTP.Shutdown(ctx); err != nil {
+			rootHTTP.Close()
+			t.Errorf("drain updater before closing worker: %v", err)
+		}
+	})
 	invite, err := l.store.Invite(name, "CI")
 	if err != nil {
 		t.Fatal(err)
