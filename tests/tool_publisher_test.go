@@ -44,7 +44,7 @@ func TestBrowserReuseRepositoryPublisherKey(t *testing.T) {
 	d := startBrowser(t, chrome)
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
 	d.submitLogin("admin", "test-admin")
-	d.wait(`document.querySelector('#publisher-list').innerText.includes('同仓共用密钥')`)
+	d.wait(`document.querySelector('#publisher-list')?.innerText.includes('同仓共用密钥')`)
 	d.eval(`document.querySelector('#new-publisher').click();
 	  const dialog = document.querySelector('#dialog');
 	  const formButton = text => [...dialog.querySelectorAll('button')].find(b => b.textContent === text);
