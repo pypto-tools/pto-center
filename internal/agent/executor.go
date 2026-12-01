@@ -20,6 +20,22 @@ func (a Agent) systemStep(ctx context.Context, t p.Task, key string) p.Result {
 	}}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: p.ExecutorRunLimit + p.ExecutorRecoveryLimit + time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if t.UpdateProxy != "" {
+		readyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		check, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://localhost/ready", nil)
+		if err != nil {
+			return p.Result{Status: "failed", Summary: "无法检查本机执行器"}
+		}
+		resp, err := client.Do(check)
+		if err != nil {
+			return p.Result{Status: "failed", Summary: "无法连接本机 root 执行器以检查更新代理支持"}
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent || resp.Header.Get(p.UpdateProxyHeader) != "1" {
+			return p.Result{Status: "failed", Summary: "请先升级本机 root 执行器，再执行使用更新代理的系统任务"}
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/tasks/"+t.ID, nil)
 	if err != nil {
 		return p.Result{Status: "failed", Summary: "系统任务 ID 无效"}

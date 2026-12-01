@@ -60,6 +60,7 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
     version = versions[0]
     assets = {"release.pub": verified("release.pub"), "center-ca.pem": ca}
     executor_arches = []
+    proxy_arches = []
     for arch in ("amd64", "arm64"):
         archive = verified(f"pto-center-{version}-linux-{arch}.tar.gz")
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
@@ -68,6 +69,10 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
                 executor_arches.append(arch)
                 entries.append(("bin/pto-executor", "pto-executor-" + arch))
                 entries.extend(("deploy/" + unit, unit) for unit in ("pto-executor.socket", "pto-executor.service", "pto-managed@.service"))
+                dropin = "deploy/pto-maint-.service.d/80-pto-update-proxy.conf"
+                if dropin in tar.getnames():
+                    proxy_arches.append(arch)
+                    entries.append((dropin, "80-pto-update-proxy.conf"))
             for source, name in entries:
                 member = tar.getmember(source)
                 if not member.isfile():
@@ -79,6 +84,8 @@ def build(release, center, ca_path, output, native_units=None, publisher_sha256=
     if executor_arches:
         if len(executor_arches) != 2:
             raise ValueError("两个架构都需要提供执行器")
+        if proxy_arches and proxy_arches != executor_arches:
+            raise ValueError("两个架构的维护单元更新代理文件不一致")
         units = json.loads(native_units.read_bytes()) if native_units else {}
         if (not isinstance(units, dict) or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", tool)
                 or not isinstance(unit, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}(@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100})?\.service", unit)

@@ -14,7 +14,7 @@ Control Center 使用整页点阵画布。绿色虚线由中心向在线 Agent �
 
 点击中心或任一 Agent 卡片上的「详情」展开该机，点击「简约」收起。每台机器的选择会在当前浏览器中保留。「已接入服务」按「内部工具」和「外部工具」列出该机盘点到的服务。中心卡片显示 `pto-center` 工作进程，Agent 卡片显示该机已安装的工具及 `pto-agent`。卡片最多预览三项，每个有工具的分类至少显示一项，更多服务可点「查看全部」。工具安装版本与运行版本不一致时会同时显示两者，离线机器保留上次盘点。
 
-查看单台 Agent 主机时，在卡片底部点「该机工具」，也可以从左侧「主机清单」点该主机的「工具清单」。两条路径都打开同一张单机表，每个工具占一行，可查看来源、安装状态、已安装版本、运行版本和最近盘点时间。可收藏此页，或点「返回主机清单」对照多台机器。卡片上的「系统服务」可单独打开并搜索该机上报的 systemd 服务。卡片也会显示登录用户数和采样时间。
+查看单台 Agent 主机时，在卡片底部点「该机工具」，也可以从左侧「主机清单」点该机的「主机详情」。页面列出更新代理和工具盘点，每个工具占一行，可查看来源、安装状态、已安装版本、运行版本和最近盘点时间。可收藏此页，或点「返回主机清单」对照多台机器。卡片上的「系统服务」可单独打开并搜索该机上报的 systemd 服务。卡片也会显示登录用户数和采样时间。
 
 在 Control Center 左上角切到「工具版本」，或进入「工具与配置」，可以用「全部工具」下拉框筛选「内部工具」或「外部工具」，再选目标版本。分类来自签名工具清单的来源仓库。`pypto-tools/pto-external-tools` 维护的 Codex CLI、Claude Code 等第三方工具，以及组织外仓库的工具归为外部。其余 `pypto-tools` 仓库及平台组件归为内部。缺少来源记录的盘点项显示「来源未登记」。
 
@@ -53,6 +53,21 @@ Control Center 使用整页点阵画布。绿色虚线由中心向在线 Agent �
 
 若一台机器已有其他版本，在「工具与配置」选择目标发布包并勾选主机。对于可比较的版本，目标较高时可选「更新版本」，较低时可选「回退版本」，版本相同则两项均禁用。这也适用于 `pto-agent` 自身。同时选择多台主机时，需要更新和需要回退的主机应分开操作。遇到「待激活」时，按工具约定使服务加载配置或通过「激活版本」执行，再「刷新盘点」。确认版本与配置后，只选这台机器重新运行模板即可。
 
+### 为每台主机设置更新代理
+
+打开「主机清单 → 主机详情 → 更新代理」，点「编辑」。填写从这台 Agent 能访问的 HTTP 或 HTTPS 代理地址并保存。若节点的 HTTP 代理监听本机 7890 端口，填 `http://127.0.0.1:7890`。若多台机器共用代理，填它们可达的代理主机名或 NetBird IP。地址仅包含协议、主机和可选端口。只读用户可查看设置，管理员可编辑。清空地址并保存会恢复本机默认设置。
+
+在「更新代理」旁点「测试连接」可测试已保存的地址，也可以在编辑窗口测试刚填入的地址，再决定是否保存。所选在线 Agent 同时访问 GitHub 首页、Google 的连通性检查地址和 npm 注册表，逐项显示 HTTP 状态、耗时和失败原因。Google 的预期状态为 204，GitHub 和 npm 为 200。留空时测试 Agent 自身直连。测试只在当前连接上运行，不会保存地址或启动安装和更新。
+
+Center 在首次派发每个工具任务时读取目标节点的设置。可以提前给已登记的离线节点配置。将同一工作流分派给多台机器时，各机的普通适配器和原生维护单元使用各自的代理。编辑后，已派发任务及其断线重试沿用原地址，下一项新派发的任务使用新地址。Agent 与执行器联系 Center、下载 Center 保存的签名包以及 Agent 自升级均通过原有 NetBird 连接。
+
+已有部署先升级 Center 和 Agent 工作进程。要让外部工具的 systemd 维护单元使用代理，还要在节点用含此功能的新安装包运行 `--add-executor`，这会安装对应执行器和维护单元通用的 systemd 配置。手工部署可用下面的命令安装发行包中的配套文件。配置完成后从页面切换地址即可生效。[执行器安装](#启用节点-root-执行器)
+
+```sh
+sudo install -D -m 0644 deploy/pto-maint-.service.d/80-pto-update-proxy.conf /etc/systemd/system/pto-maint-.service.d/80-pto-update-proxy.conf
+sudo systemctl daemon-reload
+```
+
 ## 生成和注册工具包
 
 Center 的工具列表来自**已注册的签名发布包**。每个包固定清单、版本、适配器、可选配置 Schema 和负载。发布者用独立的 Ed25519 私钥签名，Center 和 Agent 使用对应公钥验签。工具维护者可用仓库内的示例实际跑一遍 `validate`、`pack` 和 `register`。[打包并注册示例版本](tool-integration.md#打包并注册示例版本)
@@ -71,7 +86,7 @@ GitHub 同步跟踪管理员登记的工具仓库或文件。注册后，支持 
 
 ### 平台首装和网页升级
 
-v0.3.1 的 Linux amd64 和 arm64 首装归档包含 `pto-center`、`pto-agent`、`pto-executor` 和配套 systemd 单元。发行版还提供可直接在网页登记的 `pto-center-<版本>.json` 和 `pto-agent-<版本>.json`。每个 JSON 都含两个架构。新部署从对应架构的归档取出所需的可执行文件与 systemd 单元，按下文配置 NetBird、TLS 和账号。两个组件可以同时准备。先启动 Center，再让 Agent 接入。[平台发行版](https://github.com/pypto-tools/pto-center/releases) · [NetBird 部署](#netbird-部署)
+v0.3.2 的 Linux amd64 和 arm64 首装归档包含 `pto-center`、`pto-agent`、`pto-executor` 和配套 systemd 单元。发行版还提供可直接在网页登记的 `pto-center-<版本>.json` 和 `pto-agent-<版本>.json`。每个 JSON 都含两个架构。新部署从对应架构的归档取出所需的可执行文件与 systemd 单元，按下文配置 NetBird、TLS 和账号。两个组件可以同时准备。先启动 Center，再让 Agent 接入。[平台发行版](https://github.com/pypto-tools/pto-center/releases) · [NetBird 部署](#netbird-部署)
 
 首次安装时下载同一版的两个压缩包、两个 JSON、`release.pub`、`release.pem`、`SHA256SUMS` 和 `SHA256SUMS.sig` 到独立目录。先用可信渠道取得的指纹核对 OpenSSL 公钥，再验签和校验文件。首个正式发布者的 PEM 文件 SHA-256 如下。[部署用 Ed25519 公钥](../deploy/release.pub)
 
@@ -79,7 +94,7 @@ v0.3.1 的 Linux amd64 和 arm64 首装归档包含 `pto-center`、`pto-agent`�
 echo 'b478b3f94184c63e488b806c57dc589a40b8c125e83c34b9d82df4bacd04dfc6  release.pem' | sha256sum -c -
 openssl pkeyutl -verify -pubin -inkey release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
 sha256sum -c SHA256SUMS
-tar -xzf pto-center-v0.3.1-linux-amd64.tar.gz   # arm64 机器选 linux-arm64
+tar -xzf pto-center-v0.3.2-linux-amd64.tar.gz   # arm64 机器选 linux-arm64
 ```
 
 1. 新部署使用核验过的 `release.pub` 初始化 Center，并将同一文件放入 Agent 的信任配置。该公钥用于平台升级，并兼容尚未单独登记公钥的业务工具。业务仓库可登记各自的发布公钥。沿用其他公钥的已有部署可用自己的发布密钥重新封装平台产物。
@@ -187,10 +202,10 @@ sudo python3 ~/pto-agent-install.pyz --node ci-test-01
 
 #### 为一个 Center 生成安装包
 
-在可信管理机的项目目录运行以下命令。示例使用已下载的官方 Release 目录 `dist/v0.3.1`，备好两个 Linux 首装归档、`release.pub`、`release.pem`、`SHA256SUMS` 和 `SHA256SUMS.sig`。传入 Agent 实际使用的节点地址和签发中心 TLS 证书的公开 CA。生成器使用 OpenSSL 3 验证发布者签名和归档摘要，收录两个架构的 Agent、配套单元、发布公钥及该中心的连接信息。所选发行版有 `bin/pto-executor` 时还会收录节点执行器。通过受信任的连接分发生成的安装包。[平台发行版](https://github.com/pypto-tools/pto-center/releases)
+在可信管理机的项目目录运行以下命令。示例使用已下载的官方 Release 目录 `dist/v0.3.2`，备好两个 Linux 首装归档、`release.pub`、`release.pem`、`SHA256SUMS` 和 `SHA256SUMS.sig`。传入 Agent 实际使用的节点地址和签发中心 TLS 证书的公开 CA。生成器使用 OpenSSL 3 验证发布者签名和归档摘要，收录两个架构的 Agent、配套单元、发布公钥及该中心的连接信息。所选发行版有 `bin/pto-executor` 时还会收录节点执行器。通过受信任的连接分发生成的安装包。[平台发行版](https://github.com/pypto-tools/pto-center/releases)
 
 ```sh
-python3 scripts/package-agent-installer.py --release-dir dist/v0.3.1 \
+python3 scripts/package-agent-installer.py --release-dir dist/v0.3.2 \
   --center https://100.64.0.10:8081 --ca /path/to/center-ca.pem \
   --out dist/pto-agent-install.pyz
 ```

@@ -49,6 +49,7 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
  CREATE TABLE IF NOT EXISTS executor_grants(scope TEXT NOT NULL,group_name TEXT NOT NULL,PRIMARY KEY(scope,group_name));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, invitation TEXT NOT NULL, credential TEXT NOT NULL DEFAULT '',seen INTEGER NOT NULL DEFAULT 0,group_name TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS node_extra_groups(node TEXT NOT NULL,position INTEGER NOT NULL,label TEXT NOT NULL,PRIMARY KEY(node,position),UNIQUE(node,label));
+ CREATE TABLE IF NOT EXISTS node_update_proxies(node TEXT PRIMARY KEY, url TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS host_status(node TEXT PRIMARY KEY,received INTEGER NOT NULL,raw BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_versions(seq INTEGER PRIMARY KEY,node TEXT NOT NULL,version TEXT NOT NULL,platform TEXT NOT NULL,seen INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS agent_version_history ON agent_versions(node,seq);
@@ -360,14 +361,15 @@ func (s *Store) tools() ([]p.Tool, error) {
 }
 
 type Node struct {
-	Name     string        `json:"name"`
-	Group    string        `json:"group"`
-	Groups   []string      `json:"groups"`
-	Seen     int64         `json:"seen"`
-	Enrolled bool          `json:"enrolled"`
-	Online   bool          `json:"online"`
-	Status   *p.HostStatus `json:"status,omitempty"`
-	StatusAt int64         `json:"statusAt,omitempty"`
+	Name        string        `json:"name"`
+	Group       string        `json:"group"`
+	Groups      []string      `json:"groups"`
+	Seen        int64         `json:"seen"`
+	Enrolled    bool          `json:"enrolled"`
+	Online      bool          `json:"online"`
+	Status      *p.HostStatus `json:"status,omitempty"`
+	StatusAt    int64         `json:"statusAt,omitempty"`
+	UpdateProxy p.UpdateProxy `json:"updateProxy,omitempty"`
 }
 type Observation struct {
 	Node           string           `json:"node"`
@@ -434,15 +436,15 @@ func (s *Store) State() (State, error) {
 	if out.Publishers, err = s.publishers(); err != nil {
 		return out, err
 	}
-	rows, err := s.db.Query(`SELECT name,` + nodeGroupsJSON + `,seen,credential<>'',COALESCE(h.received,0),h.raw
-		FROM nodes LEFT JOIN host_status h ON h.node=nodes.name ORDER BY name`)
+	rows, err := s.db.Query(`SELECT name,` + nodeGroupsJSON + `,seen,credential<>'',COALESCE(h.received,0),h.raw,COALESCE(px.url,'')
+		FROM nodes LEFT JOIN host_status h ON h.node=nodes.name LEFT JOIN node_update_proxies px ON px.node=nodes.name ORDER BY name`)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var n Node
 		var raw, groups []byte
-		if err = rows.Scan(&n.Name, &groups, &n.Seen, &n.Enrolled, &n.StatusAt, &raw); err == nil {
+		if err = rows.Scan(&n.Name, &groups, &n.Seen, &n.Enrolled, &n.StatusAt, &raw, &n.UpdateProxy); err == nil {
 			err = json.Unmarshal(groups, &n.Groups)
 		}
 		if err == nil && raw != nil {
@@ -875,10 +877,10 @@ func predecessorBaseline(tx *sql.Tx, task p.Task, field string) (p.Values, error
 	return baseline, err
 }
 func (s *Store) next(ctx context.Context, node string) (p.Task, error) {
-	return s.nextForAgent(ctx, node, true)
+	return s.nextForAgent(ctx, node, true, true)
 }
 
-func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublishers bool) (p.Task, error) {
+func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublishers, supportsProxy bool) (p.Task, error) {
 	var t p.Task
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -903,6 +905,19 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 			return t, err
 		}
 		var rejected p.Result
+		// Freeze the node setting on first dispatch. Replays and the independent
+		// executor must agree on the same task even if the setting has changed.
+		if state == "queued" && t.Tool != p.AgentTool && t.Tool != p.CenterTool {
+			if err = tx.QueryRow("SELECT COALESCE((SELECT url FROM node_update_proxies WHERE node=?),'')", node).Scan(&t.UpdateProxy); err != nil {
+				return t, err
+			}
+		}
+		if t.UpdateProxy != "" && !supportsProxy {
+			rejected = p.Result{Status: "failed", Summary: "请先升级此节点的 Agent，再执行使用更新代理的工具任务"}
+			if state == "dispatched" {
+				rejected.Status = "unknown"
+			}
+		}
 		if t.RepositorySigned && !supportsPublishers {
 			rejected = p.Result{Status: "failed", Summary: "请先升级 Agent，再派发使用仓库密钥的工具版本"}
 			if state == "dispatched" {
@@ -951,10 +966,10 @@ func (s *Store) nextForAgent(ctx context.Context, node string, supportsPublisher
 			if !confirmed {
 				rejected = p.Result{Status: "conflict", Summary: "前序写入缺少回读证据，请重新盘点并预览"}
 			}
-			raw, err = json.Marshal(t)
-			if err != nil {
-				return t, err
-			}
+		}
+		raw, err = json.Marshal(t)
+		if err != nil {
+			return t, err
 		}
 		if !p.FitsFrame(raw, p.MaxTaskBytes) {
 			rejected = p.Result{Status: "failed", Summary: "任务超出传输上限，请重新预览"}

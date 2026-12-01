@@ -33,7 +33,10 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	if !p.Version.MatchString(expectedVersion) {
 		t.Fatal("set AGENT_VERSION to the version used by make build")
 	}
+	const maintenanceUnit = "/etc/systemd/system/pto-maint-demo-managed-custom.restart@.service"
+	const proxyDropin = "pto-maint-.service.d/80-pto-update-proxy.conf"
 	for _, path := range []string{"/home/pypto-tools/pto-agent", "/opt/pto-managed", "/var/lib/pto-executor", "/run/pto-executor.sock",
+		maintenanceUnit, "/etc/systemd/system/" + proxyDropin,
 		"/etc/systemd/system/pto-agent.service", "/etc/systemd/system/pto-executor.service", "/etc/systemd/system/pto-executor.socket", "/etc/systemd/system/pto-managed@.service"} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("requires an unused path: %s", path)
@@ -77,6 +80,7 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	for _, name := range []string{"pto-agent.service", "pto-executor.service", "pto-executor.socket", "pto-managed@.service"} {
 		assets[name] = read(filepath.Join(repo, "deploy", name))
 	}
+	assets[filepath.Base(proxyDropin)] = read(filepath.Join(repo, "deploy", proxyDropin))
 	digests := map[string]string{}
 	for name, data := range assets {
 		digests[name] = p.Hash(data)
@@ -128,9 +132,10 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	if err = json.Unmarshal(read(filepath.Join(fixture, "config.schema.json")), &schema); err != nil {
 		t.Fatal(err)
 	}
+	manifest := read(filepath.Join(fixture, "pto-tool.json"))
 	register := func(version string) p.Tool {
 		t.Helper()
-		r := p.Release{Manifest: read(filepath.Join(fixture, "pto-tool.json")), Version: version, Schema: schema, Adapter: read(filepath.Join(fixture, "adapter.py")), Payload: read(filepath.Join(fixture, "service"))}
+		r := p.Release{Manifest: manifest, Version: version, Schema: schema, Adapter: read(filepath.Join(fixture, "adapter.py")), Payload: read(filepath.Join(fixture, "service"))}
 		raw, _ := json.Marshal(r)
 		var tool p.Tool
 		if l.request("admin", "POST", "/api/register", p.Bundle{Release: r, Signature: ed25519.Sign(l.priv, raw)}, &tool) != 201 {
@@ -174,4 +179,31 @@ func TestNodeExecutorOnSystemd(t *testing.T) {
 	}
 	l.run(v2, "update", nodes, nil, nil, "succeeded")
 	l.run(v1, "rollback", nodes, nil, nil, "succeeded")
+
+	// Use the installed prefix drop-in and a real template instance. An
+	// ordinary systemctl start does not inherit the calling executor's env.
+	const proxy = "http://127.0.0.1:7890"
+	unitText := "[Service]\nType=oneshot\n"
+	for _, name := range []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"} {
+		unitText += "ExecStart=/usr/bin/test ${" + name + "} = " + proxy + "\n"
+	}
+	if err := os.WriteFile(maintenanceUnit, []byte(unitText), 0644); err != nil {
+		t.Fatal(err)
+	}
+	manager("daemon-reload")
+	m := v1.Manifest
+	m.SystemActions["custom.restart"] = "native-maintenance"
+	manifest, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := register("v3")
+	grant := map[string]any{"bundle": native.Digest, "action": "custom.restart", "expectedGroups": []string{}, "groups": []string{"CI"}}
+	if code := l.request("admin", "POST", "/api/executor-grants", grant, nil); code != 200 {
+		t.Fatal(code)
+	}
+	if code := l.request("admin", "POST", "/api/node-update-proxy", map[string]string{"name": node, "expected": "", "proxy": proxy}, nil); code != 204 {
+		t.Fatal(code)
+	}
+	l.run(native, "custom.restart", nodes, nil, nil, "succeeded")
 }

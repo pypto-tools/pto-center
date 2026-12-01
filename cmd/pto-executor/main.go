@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -101,6 +102,13 @@ func run() error {
 		UnitType: func(ctx context.Context, unit string) (string, error) {
 			out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=Type", "--value", unit).Output()
 			return strings.TrimSpace(string(out)), err
+		},
+		CheckProxyFile: func(ctx context.Context, unit, path string) error {
+			out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=EnvironmentFiles", "--value", unit).Output()
+			if err != nil || !slices.Contains(strings.Fields(string(out)), path) {
+				return errors.New("维护单元未加载任务的更新代理配置，请安装新版执行器及配套 systemd 文件并执行 daemon-reload")
+			}
+			return nil
 		},
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)

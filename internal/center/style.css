@@ -151,6 +151,11 @@ th:first-child, td:first-child { padding-left: 1.3rem; }
 tbody tr:last-child td { border-bottom: 0; }
 #matrix { width: max-content; min-width: 100%; }
 #hosts-title { overflow-wrap: anywhere; }
+#host-update-proxy .panel-head { border-bottom: 0; }
+#host-proxy-value { flex: 1; overflow-wrap: anywhere; }
+#proxy-help { margin: .4rem 0 1rem; }
+.proxy-check-results:not(:empty) { margin-top: 1rem; overflow-x: auto; }
+.proxy-check-results > p { margin: 0 0 .55rem; overflow-wrap: anywhere; }
 :is(#matrix, #host-tools-table) :is(td, th):first-child { position: sticky; left: 0; z-index: 1; background: white; }
 :is(#matrix, #host-tools-table) th:first-child { background: #f8f9fb; }
 #host-tools-table td:first-child { font-family: var(--mono); }
@@ -229,7 +234,7 @@ details > summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhe
 dialog { padding: 0; width: min(700px, 94vw); max-height: 88vh; color: var(--ink); box-shadow: 0 16px 65px #18283530; }
 dialog::backdrop { background: #17283580; }
 #dialog-body { padding: 1.15rem 1.3rem; }
-#dialog-body > label { display: grid; gap: .35rem; margin: .65rem 0; }
+#dialog-body > label, .host-proxy-form label { display: grid; gap: .35rem; margin: .65rem 0; }
 #dialog-body > button, #dialog-body > input { margin: .35rem .4rem .35rem 0; }
 .preview-context { color: var(--secondary); margin-bottom: .9rem; }
 .changes { display: grid; gap: .45rem; overflow-wrap: anywhere; }

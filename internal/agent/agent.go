@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -176,6 +177,8 @@ func (a Agent) connect(ctx context.Context, key string) error {
 		h.Set(p.ExecutorHeader, "1")
 	}
 	h.Set(p.ToolPublisherHeader, "1")
+	h.Set(p.UpdateProxyHeader, "1")
+	h.Set(p.ProxyCheckHeader, "1")
 	if a.managed {
 		h.Set(p.AgentManagedHeader, "1")
 	}
@@ -197,16 +200,45 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	defer cancel()
 	go func() { <-session.Done(); ws.Close() }()
 	ws.SetReadLimit(p.MaxTaskBytes)
+	var writer, checking sync.Mutex
+	send := func(frame any) error {
+		writer.Lock()
+		defer writer.Unlock()
+		ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		return ws.WriteJSON(frame)
+	}
 	tasks := make(chan p.Task)
 	go func() {
 		defer cancel()
 		for {
-			var task p.Task
-			if ws.ReadJSON(&task) != nil {
+			var frame p.NodeCommand
+			if ws.ReadJSON(&frame) != nil {
+				return
+			}
+			if check := frame.ProxyCheck; check != nil {
+				if frame.Task != nil || !p.Digest.MatchString(check.ID) || check.Proxy.Validate() != nil {
+					return
+				}
+				if !checking.TryLock() {
+					if send(p.NodeResponse{ProxyCheck: &p.ProxyCheckReport{ID: check.ID, Busy: true}}) != nil {
+						return
+					}
+					continue
+				}
+				go func(request p.ProxyCheckRequest) {
+					report := checkUpdateProxy(session, request)
+					checking.Unlock()
+					if session.Err() == nil && send(p.NodeResponse{ProxyCheck: &report}) != nil {
+						cancel()
+					}
+				}(*check)
+				continue
+			}
+			if frame.Task == nil {
 				return
 			}
 			select {
-			case tasks <- task:
+			case tasks <- *frame.Task:
 			case <-session.Done():
 				return
 			}
@@ -224,18 +256,16 @@ func (a Agent) connect(ctx context.Context, key string) error {
 		}
 		trialID = ""
 		report := func(event p.Result) error {
-			ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			// A lost progress frame must not interrupt a local write. The journaled
 			// final receipt carries all observed install phases on reconnection.
-			_ = ws.WriteJSON(boundedReply(p.Reply{ID: task.ID, Result: event}))
+			_ = send(boundedReply(p.Reply{ID: task.ID, Result: event}))
 			return nil
 		}
 		reply, err := a.handle(ctx, key, task, report)
 		if err != nil {
 			return err
 		}
-		ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		if err = ws.WriteJSON(reply); err != nil {
+		if err = send(reply); err != nil {
 			return err
 		}
 	}
@@ -430,6 +460,10 @@ type adapter struct {
 func (r adapter) call(ctx context.Context, t p.Task, emit func(p.Result) error) (p.Result, error) {
 	deadline, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	// Pass the transport setting through the process environment. Adapters
+	// that validate their existing stdin contract can keep doing so.
+	proxy := t.UpdateProxy
+	t.UpdateProxy = ""
 	raw, err := json.Marshal(t)
 	if err != nil {
 		return p.Result{}, err
@@ -440,6 +474,7 @@ func (r adapter) call(ctx context.Context, t p.Task, emit func(p.Result) error) 
 		cmd = exec.CommandContext(deadline, r.path)
 		cmd.Dir = r.dir
 		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "PTO_TOOL_DIR=" + r.dir, "PTO_RELEASE_FILE=" + r.payload}
+		cmd.Env = append(cmd.Env, proxy.Environment()...)
 		cmd.Stdin = bytes.NewReader(raw)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error {
@@ -577,6 +612,9 @@ func (r adapter) observe(ctx context.Context, t p.Task, tool p.Tool) (p.Inventor
 func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, emit func(p.Result) error, key string) p.Reply {
 	reply := p.Reply{ID: t.ID}
 	end := func(state, msg string) p.Reply { reply.Result = p.Result{Status: state, Summary: msg}; return reply }
+	if err := t.UpdateProxy.Validate(); err != nil {
+		return end("failed", err.Error())
+	}
 	work, err := os.MkdirTemp(a.Dir, "run-")
 	if err != nil {
 		return end("failed", err.Error())

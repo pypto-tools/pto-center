@@ -27,7 +27,8 @@ def write_bootstrap(dest, images, repo):
                 ]
                 if name == "pto-executor":
                     entries.extend(("deploy/" + unit, (repo / "deploy" / unit).read_bytes(), 0o644)
-                                   for unit in ("pto-executor.socket", "pto-managed@.service"))
+                                   for unit in ("pto-executor.socket", "pto-managed@.service",
+                                                "pto-maint-.service.d/80-pto-update-proxy.conf"))
                 for filename, contents, mode in entries:
                     item = tarfile.TarInfo(filename)
                     item.size, item.mode = len(contents), mode
