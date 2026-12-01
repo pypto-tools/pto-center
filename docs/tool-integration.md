@@ -4,7 +4,7 @@
 
 ## 受管服务发包准则
 
-每个由 Center 安装或升级的服务，都在自己的仓库独立发版。建议在仓库的 `pto-center/` 目录维护清单、适配器和可选的配置 Schema。工具维护者负责发布可安装的版本，Center 管理员决定哪些机器在何时使用它。
+自研服务在自己的仓库独立发版，建议在 `pto-center/` 目录维护清单、适配器和可选的配置 Schema。第三方 CLI 的适配器可以在共享仓库中按工具独立发版。工具维护者负责发布可安装的版本，Center 管理员决定哪些机器在何时使用它。
 
 | 发生什么变化 | 应该怎么发布 |
 |---|---|
@@ -18,7 +18,26 @@
 
 注册成功后，新版本出现在工具目录。管理员在网页上选定版本和目标机器并下发任务，或运行固定了该版本的工作流。Agent 优先使用本机已验证的包，缺包时通过 NetBird 按摘要从 Center 取包并验签，再调用适配器。验收时核对已安装版本和实际运行版本。首批试点计划用 `pto-system-doctor` 验证安装、升级和回退，`npu-taskqueue` 接入升级时要保留原生的更新预约和队列空闲检查。[试点范围与进度](running.md#试点验证)
 
+### 外部 CLI 的初始动作
+
+外部工具仓库为 Codex CLI（`codex-cli`）和 Claude Code（`claude-code`）分别提供四个标准动作，在各自的 `pto-tool.json` 中声明 `"capabilities": ["probe", "update", "install", "rollback"]`。[外部工具与节点接入说明](https://github.com/pypto-tools/pto-external-tools)
+
+| 动作 | 适配器的行为 |
+|---|---|
+| `probe` 盘点 | 只读检查约定的程序入口。确认缺失时报告 `absent`，找到后用 `--version` 读取版本，无法判定时报告 `unknown`。 |
+| `update` 更新 | 已安装且目标版本更高时，按原安装方式升级到指定版本。 |
+| `install` 首次安装 | 确认未安装后，按环境检查、安装、验证三个阶段安装指定版本。这个动作也供新机安装工作流使用。 |
+| `rollback` 回退 | 已安装且目标版本更低时，切换到管理员选定、已在 Center 登记的旧版本。 |
+
+三项写操作都使用任务中的 `targetVersion`，即管理员所选签名包的版本。适配器在更新和回退前按语义版本核对方向，方向相反时返回 `conflict`，目标版本已生效时返回 `skipped`。写入后 Agent 再次盘点，从同一入口实际运行 `--version`，核对 `installedVersion` 和 `runningVersion` 与目标一致。对这两个 CLI，后者表示新启动的命令所使用的版本。需要写系统目录时，为相应动作配置 `systemActions` 并单独授权。[安装阶段回执](#上报安装阶段) · [接入需要 root 的动作](#接入需要-root-的动作)
+
 ### 从 GitHub Actions 独立发版
+
+同一仓库维护多个独立版本的工具时，逐个登记工具 ID 和相同的仓库，勾选「与此仓库明确登记的工具共用密钥」。第一个工具可登记仓库的 `release.pub`，其余工具可直接点「沿用此公钥」。流水线把每个工具最新的签名 JSON 提交到默认分支的 `catalog/<工具ID>.json`。点「验证 GitHub 发布」或等待定时检查，Center 按该文件的实际提交读取并核对签名、工具 ID 与仓库。首次导入的版本使用当前公钥验签，因此要在旧密钥退役前，把需要回退的版本从历史发布目录导入每个 Center。已登记的版本在轮换后仍可用。每个工具、动作、节点分组仍需独立授权。
+
+每个共用签名仓库有自己的发布 Secret。轮换时先准备新密钥，逐个为该仓库的工具登记新公钥。在下一次发布前同时更新流水线读取的公钥文件（外部工具仓库使用 `publisher/release.pub`）和 GitHub 的 `release` 环境 Secret `PTO_SIGNING_KEY`，再使用新的工具版本号发包。旧版本继续按历史登记的公钥验签。如果要从独立密钥改为共用密钥，请登记新的公钥。
+
+单工具独立密钥的登记和 GitHub Release 流程如下。
 
 1. 管理员在 Center 的「工具与配置 → 工具发布密钥 → 接入工具」填写清单中的工具 ID 和 GitHub 仓库（如 `pypto-tools/pto-system-doctor`）。点「生成工具密钥」。浏览器使用 Web Crypto 在本机生成 Ed25519 密钥对。已有一套签名流水线时，可直接选择「登记已有公钥」，用于让多个 Center 信任同一工具。
 2. 打开该工具仓库的 `Settings → Environments`，创建或选择名为 `release` 的环境，将刚生成的私钥保存为环境 Secret `PTO_SIGNING_KEY`。回到 Center，勾选「我已保存私钥」，点「登记公钥」。此时状态为「待验证发布包」。Center 只接收公钥，关闭窗口后私钥无法从 Center 取回。在不支持 Ed25519 Web Crypto 的浏览器上，可用 CLI 的 `pto-center keygen --dir <新目录>` 生成同一格式的密钥，再登记 `release.pub`。[GitHub 环境 Secret 设置](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#creating-secrets-for-an-environment)

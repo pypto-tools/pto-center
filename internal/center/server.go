@@ -351,10 +351,11 @@ func (s *Server) AdminHandler() http.Handler {
 			if r.URL.Path == "/api/tool-publisher" {
 				var in struct {
 					p.ToolPublisher
-					Expected string `json:"expectedFingerprint"`
+					Expected      string `json:"expectedFingerprint"`
+					RepositoryKey bool   `json:"repositoryKey"`
 				}
 				if err = decode(w, r, &in, 4096); err == nil {
-					info, err = s.Store.setPublisher(in.ToolPublisher, in.Expected)
+					info, err = s.Store.setPublisher(in.ToolPublisher, in.Expected, in.RepositoryKey)
 				}
 			} else {
 				var in struct {
@@ -491,7 +492,7 @@ func (s *Server) AdminHandler() http.Handler {
 			var in struct{ Repository, Commit, Path string }
 			if r.URL.Path == "/api/import" {
 				if err = decode(w, r, &in, 8192); err == nil {
-					raw, err = s.githubBundle(r.Context(), in.Repository, in.Commit, in.Path)
+					raw, err = s.githubBundle(r.Context(), in.Repository, in.Commit, in.Path, p.MaxAgentBundle)
 				}
 			} else {
 				raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, p.MaxAgentBundle))
@@ -570,7 +571,7 @@ func (s *Server) AdminHandler() http.Handler {
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 var commitName = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-func (s *Server) githubBundle(ctx context.Context, repo, commit, path string) ([]byte, error) {
+func (s *Server) githubBundle(ctx context.Context, repo, commit, path string, limit int64) ([]byte, error) {
 	switch {
 	case !repoName.MatchString(repo):
 		return nil, errors.New("请按 owner/repository 格式填写 GitHub 仓库，例如 pypto-tools/pto-center。")
@@ -579,7 +580,7 @@ func (s *Server) githubBundle(ctx context.Context, repo, commit, path string) ([
 	case !p.SafePath(path):
 		return nil, errors.New("请填写发布包在仓库内的相对路径，例如 releases/tool.json。")
 	}
-	return s.github(ctx, "https://api.github.com/repos/"+repo+"/contents/"+path+"?ref="+commit, "application/vnd.github.raw+json", p.MaxAgentBundle)
+	return s.github(ctx, "https://api.github.com/repos/"+repo+"/contents/"+path+"?ref="+commit, "application/vnd.github.raw+json", limit)
 }
 func (s *Server) github(ctx context.Context, address, accept string, limit int64) ([]byte, error) {
 	return s.githubDownload(ctx, address, accept, limit, false)

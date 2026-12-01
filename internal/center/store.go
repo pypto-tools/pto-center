@@ -73,10 +73,10 @@ func Open(dir string, key ed25519.PublicKey) (*Store, error) {
  CREATE TABLE IF NOT EXISTS workflow_runs(seq INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,snapshot BLOB NOT NULL,nodes BLOB NOT NULL,actor TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS workflow_tasks(run TEXT NOT NULL,node TEXT NOT NULL,step INTEGER NOT NULL,task TEXT NOT NULL UNIQUE,verified INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',PRIMARY KEY(run,node,step));
  CREATE TABLE IF NOT EXISTS sources(repo TEXT NOT NULL,path TEXT NOT NULL,tool TEXT NOT NULL,revision TEXT NOT NULL,checked INTEGER NOT NULL,message TEXT NOT NULL,PRIMARY KEY(repo,path));
- CREATE TABLE IF NOT EXISTS tool_publishers(tool TEXT PRIMARY KEY,repo TEXT NOT NULL,key BLOB NOT NULL UNIQUE,
-   state TEXT NOT NULL DEFAULT 'pending',checked INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',
-   version TEXT NOT NULL DEFAULT '',digest TEXT NOT NULL DEFAULT '',asset_hash TEXT NOT NULL DEFAULT '');
  `)
+	if err == nil {
+		err = initPublishers(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -263,8 +263,8 @@ func (s *Store) registerChecked(raw []byte, source, expected *SourceRecord, chec
 		return tool, err
 	}
 	if check != nil {
-		_, err = tx.Exec("UPDATE tool_publishers SET state='verified',checked=?,message='',version=?,digest=?,asset_hash=? WHERE tool=?",
-			time.Now().Unix(), tool.Version, tool.Digest, p.Hash(raw), tool.Manifest.ID)
+		_, err = tx.Exec("UPDATE tool_publishers SET state='verified',checked=?,message='',version=?,digest=?,asset_hash=?,catalog_commit=? WHERE tool=?",
+			time.Now().Unix(), tool.Version, tool.Digest, p.Hash(raw), check.catalogCommit, tool.Manifest.ID)
 		if err != nil {
 			return tool, err
 		}
