@@ -116,18 +116,17 @@ func (s *Server) checkPublisher(ctx context.Context, tool string, force bool) (P
 		if ctx.Err() != nil {
 			return k, ctx.Err()
 		}
+		if errors.Is(err, errPublisherChanged) {
+			return k, err
+		}
 		message := err.Error()
 		var networkError *url.Error
 		if errors.As(err, &networkError) {
 			// Redirect URLs may contain temporary download credentials.
 			message = "无法从 GitHub 下载发布包，请检查网络、代理或下载地址"
 		}
-		result, dbErr := s.Store.db.Exec("UPDATE tool_publishers SET state='failed',checked=?,message=? WHERE tool=? AND key=?", time.Now().Unix(), message, k.Tool, k.PublicKey)
-		if dbErr != nil {
+		if dbErr := s.finishPublisherCheck(k, "failed", message); dbErr != nil {
 			return k, dbErr
-		}
-		if count, dbErr := result.RowsAffected(); dbErr != nil || count != 1 {
-			return k, errPublisherChanged
 		}
 	}
 	k, err = readPublisher(s.Store.db.QueryRow("SELECT "+publisherCols+" FROM tool_publishers WHERE tool=? AND key=?", tool, k.PublicKey))
@@ -147,7 +146,7 @@ func (s *Server) checkPublisherRelease(ctx context.Context, k PublisherInfo, for
 			return err
 		}
 		if !force && k.State == "verified" && k.catalogCommit == revision {
-			return s.confirmUnchangedPublisher(k)
+			return s.finishPublisherCheck(k, "verified", "")
 		}
 		check.catalogCommit = revision
 		raw, err = s.githubBundle(ctx, k.Repository, revision, path, p.MaxBundle)
@@ -165,7 +164,7 @@ func (s *Server) checkPublisherRelease(ctx context.Context, k PublisherInfo, for
 		}
 		check.tag = r.Tag
 		if !force && k.State == "verified" && k.Version == r.Tag && k.assetHash != "" && a.Digest == "sha256:"+k.assetHash {
-			return s.confirmUnchangedPublisher(k)
+			return s.finishPublisherCheck(k, "verified", "")
 		}
 		raw, err = s.releaseAsset(ctx, k.Repository, a, p.MaxBundle)
 		if err != nil {
@@ -182,8 +181,21 @@ func (s *Server) checkPublisherRelease(ctx context.Context, k PublisherInfo, for
 	return err
 }
 
-func (s *Server) confirmUnchangedPublisher(k PublisherInfo) error {
-	_, err := s.Store.db.Exec("UPDATE tool_publishers SET state='verified',checked=?,message='' WHERE tool=? AND key=?", time.Now().Unix(), k.Tool, k.PublicKey)
+// A cached success or remote error describes the publisher snapshot from
+// before the GitHub request. A rotation can restore the same key with an
+// empty verification history while the request is in flight.
+func (s *Server) finishPublisherCheck(k PublisherInfo, state, message string) error {
+	result, err := s.Store.db.Exec(`UPDATE tool_publishers SET state=?,checked=?,message=?
+		WHERE tool=? AND key=? AND repository_key=? AND state=?
+		AND version=? AND digest=? AND asset_hash=? AND catalog_commit=?`, state, time.Now().Unix(), message,
+		k.Tool, k.PublicKey, k.RepositoryKey, k.State, k.Version, k.Digest, k.assetHash, k.catalogCommit)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return errPublisherChanged
+	}
 	return err
 }
 

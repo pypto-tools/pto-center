@@ -48,11 +48,19 @@ func initPublishers(db *sql.DB) error {
 			return err
 		}
 	}
+	// Older Center releases update publisher metadata but do not know about the
+	// catalog commit. Invalidate it when such a write replaces the verified asset.
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS tool_publishers(tool TEXT PRIMARY KEY,repo TEXT NOT NULL,key BLOB NOT NULL,
 		state TEXT NOT NULL DEFAULT 'pending',checked INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',
 		version TEXT NOT NULL DEFAULT '',digest TEXT NOT NULL DEFAULT '',asset_hash TEXT NOT NULL DEFAULT '',
 		repository_key INTEGER NOT NULL DEFAULT 0 CHECK(repository_key IN (0,1)),catalog_commit TEXT NOT NULL DEFAULT '');
-		CREATE INDEX IF NOT EXISTS publisher_key ON tool_publishers(key)`); err != nil {
+		CREATE INDEX IF NOT EXISTS publisher_key ON tool_publishers(key);
+		CREATE TRIGGER IF NOT EXISTS invalidate_publisher_catalog
+		AFTER UPDATE OF key,repository_key,version,digest,asset_hash ON tool_publishers
+		WHEN OLD.catalog_commit<>'' AND NEW.catalog_commit=OLD.catalog_commit
+			AND (NEW.key,NEW.repository_key,NEW.version,NEW.digest,NEW.asset_hash)
+				<>(OLD.key,OLD.repository_key,OLD.version,OLD.digest,OLD.asset_hash)
+		BEGIN UPDATE tool_publishers SET catalog_commit='' WHERE tool=NEW.tool; END`); err != nil {
 		return err
 	}
 	if legacy {

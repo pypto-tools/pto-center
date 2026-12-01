@@ -182,6 +182,22 @@ func TestPublisherCatalogPinnedToToolAndRevision(t *testing.T) {
 	if downloads != 1 {
 		t.Fatal("redownloaded a verified immutable file")
 	}
+	// A rolled-back Center can update these fields without mentioning catalog_commit.
+	for _, column := range []string{"version", "digest", "asset_hash"} {
+		before := downloads
+		if _, err = s.db.Exec("UPDATE tool_publishers SET " + column + "='older-release' WHERE tool='alpha'"); err != nil {
+			t.Fatal(err)
+		}
+		got := check(false, "verified")
+		if downloads != before+1 || got.Version != good.Version || got.Digest != good.Digest ||
+			got.assetHash != good.assetHash || got.catalogCommit != revision {
+			t.Fatalf("stale catalog after an old Center changed %s: %+v", column, got)
+		}
+		check(false, "verified")
+		if downloads != before+1 {
+			t.Fatalf("cache hit after repairing %s re-downloaded the catalog", column)
+		}
+	}
 	revision = strings.Repeat("b", 40)
 	asset = toolFixture(t, priv, "beta", repo, "v9")
 	if bad := check(false, "failed"); bad.Digest != good.Digest || bad.catalogCommit != good.catalogCommit || bad.Message == "" {
@@ -198,6 +214,65 @@ func TestPublisherCatalogPinnedToToolAndRevision(t *testing.T) {
 	rotate = true
 	if _, err = svc.checkPublisher(context.Background(), "alpha", true); !errors.Is(err, errPublisherChanged) {
 		t.Fatal("stale catalog verification after key rotation", err)
+	}
+}
+
+func TestCachedPublisherCheckDoesNotVerifyRotatedKey(t *testing.T) {
+	for _, channel := range []string{"catalog", "release"} {
+		t.Run(channel, func(t *testing.T) {
+			shared := channel == "catalog"
+			root, _, _ := ed25519.GenerateKey(rand.Reader)
+			key, _, _ := ed25519.GenerateKey(rand.Reader)
+			replacement, _, _ := ed25519.GenerateKey(rand.Reader)
+			s, err := Open(t.TempDir(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			binding := p.ToolPublisher{Tool: "tool", Repository: "org/tools", PublicKey: key}
+			initial, err := s.setPublisher(binding, "", shared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision := strings.Repeat("a", 40)
+			snapshotCommit := ""
+			if shared {
+				snapshotCommit = revision
+			}
+			if _, err = s.db.Exec(`UPDATE tool_publishers SET state='verified',version='v1',digest='bundle',
+				asset_hash='hash',catalog_commit=? WHERE tool='tool'`, snapshotCommit); err != nil {
+				t.Fatal(err)
+			}
+			svc := New(s, "admin", "viewer")
+			svc.GitHubTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				next := binding
+				next.PublicKey = replacement
+				middle, err := s.setPublisher(next, initial.Fingerprint, shared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.setPublisher(binding, middle.Fingerprint, shared); err != nil {
+					t.Fatal(err)
+				}
+				var data string
+				switch r.URL.Path {
+				case "/repos/org/tools/commits":
+					data = `[{"sha":"` + revision + `"}]`
+				case "/repos/org/tools/releases/latest":
+					data = `{"tag_name":"v1","assets":[{"name":"tool-v1.json","id":1,"digest":"sha256:hash"}]}`
+				default:
+					t.Fatal("unexpected GitHub request", r.URL)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data))}, nil
+			})
+			if _, err = svc.checkPublisher(context.Background(), binding.Tool, false); !errors.Is(err, errPublisherChanged) {
+				t.Fatal("stale cache hit", err)
+			}
+			keys, err := s.publishers()
+			if err != nil || len(keys) != 1 || keys[0].State != "pending" || keys[0].Version != "" || keys[0].Checked != 0 {
+				t.Fatal("stale check overwrote the new binding", keys, err)
+			}
+		})
 	}
 }
 
