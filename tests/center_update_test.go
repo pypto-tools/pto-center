@@ -114,13 +114,18 @@ func init() {
 		req.SetBasicAuth(role, secrets[role])
 		req.Header.Set("X-PTO-Request", "1")
 		res, err := client.Do(req)
-		if err != nil {
-			return 0, nil // Brief connection failures are expected during a switch.
+		var result []byte
+		if err == nil {
+			defer res.Body.Close()
+			result, err = io.ReadAll(res.Body)
 		}
-		defer res.Body.Close()
-		result, err := io.ReadAll(res.Body)
 		if err != nil {
-			t.Fatal(err)
+			// Only readiness and recovery polls use GET. The worker can exit
+			// before the headers arrive or partway through the response body.
+			if method == http.MethodGet {
+				return 0, nil
+			}
+			t.Fatalf("%s %s: %v", method, route, err)
 		}
 		return res.StatusCode, result
 	}
