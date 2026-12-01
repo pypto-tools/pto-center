@@ -150,8 +150,11 @@ th { color: var(--secondary); background: #f8f9fb; font-size: .8rem; font-weight
 th:first-child, td:first-child { padding-left: 1.3rem; }
 tbody tr:last-child td { border-bottom: 0; }
 #matrix { width: max-content; min-width: 100%; }
-#matrix td:first-child, #matrix th:first-child { position: sticky; left: 0; z-index: 1; background: white; }
-#matrix th:first-child { background: #f8f9fb; }
+#hosts-title { overflow-wrap: anywhere; }
+:is(#matrix, #host-tools-table) :is(td, th):first-child { position: sticky; left: 0; z-index: 1; background: white; }
+:is(#matrix, #host-tools-table) th:first-child { background: #f8f9fb; }
+#host-tools-table td:first-child { font-family: var(--mono); }
+#host-tools-table td { white-space: nowrap; }
 .stack { display: grid; justify-items: start; gap: .18rem; min-width: 0; }
 .install-phases { display: grid; gap: .35rem; list-style: none; padding: 0; margin: .4rem 0; }
 .install-phases li { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: .1rem .65rem; font-size: .82rem; }
@@ -169,6 +172,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .picker { display: flex; align-items: center; flex-wrap: wrap; gap: .85rem; padding: 1.1rem 1.3rem; }
 .picker label { font-weight: 640; }
 .picker select { flex: 1; max-width: 34rem; min-width: min(12rem, 100%); }
+.picker .category-select { flex: 0 0 auto; min-width: 0; }
 .picker .empty { padding: 0; }
 .workbench { display: grid; grid-template-columns: minmax(230px,.85fr) minmax(0,1.4fr); align-items: start; gap: 1.1rem; }
 .workbench .panel { margin: 0; }
@@ -375,6 +379,8 @@ body.canvas-view { grid-template-rows: var(--bar-height) minmax(0,1fr); height: 
 .receipt-fields dd { margin: 0; overflow-wrap: anywhere; }
 .service-list { list-style: none; margin: 0; padding: 0; }
 .machine-detail .managed-list { margin: -3px 0 9px; }
+.managed-category { margin: 7px 0 4px; font-size: .78rem; font-weight: 600; color: var(--secondary); }
+#fleet .managed-category { color: #c9cbd3; font-size: 11px; }
 .managed-list .service-state { max-width: 60%; white-space: normal; overflow-wrap: anywhere; text-align: right; }
 #fleet .system-services { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 3px 0; font-size: 12px; }
 .system-services span { text-decoration: underline; text-underline-offset: 2px; }

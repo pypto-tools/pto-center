@@ -261,6 +261,10 @@ func TestBrowserVersionActions(t *testing.T) {
 	d.wait(`node('canary-a').disabled && !node('canary-b').disabled`)
 	d.eval(`node('canary-b').click(); document.querySelector('#preview').click(); true`)
 	d.wait(`document.querySelector('#dialog[open]')?.innerText.includes('回退版本')`)
+	d.eval(`document.querySelector('#close').click(); const category = document.querySelector('#tool-category');
+		category.value='external'; category.dispatchEvent(new Event('change')); true`)
+	d.wait(`document.querySelector('#operations').hidden && document.querySelector('#tool').disabled &&
+		!document.querySelector('#tool-empty').hidden && document.querySelector('#tool-empty').textContent.includes('外部工具')`)
 }
 
 func TestBrowserTransientNotifications(t *testing.T) {
@@ -371,7 +375,11 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 	l := newLab(t)
 	first, _ := l.cliBundle("app-a", "v1", true)
 	second, _ := l.cliBundle("app-b", "v1", true)
-	third, _ := l.cliBundle("app-c", "v1", true)
+	third, _ := l.cliBundleFrom("codex-cli", "v1", true, "PyPTO-Tools/PTO-External-Tools")
+	latest, _ := l.cliBundleFrom("codex-cli", "v2", true, "pypto-tools/pto-external-tools")
+	if _, err := l.store.Invite("worker-2", "test"); err != nil {
+		t.Fatal(err)
+	}
 	l.add("worker", first)
 	l.until(func(s center.State) bool {
 		for _, o := range s.Inventory {
@@ -391,13 +399,46 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 	d.eval(`document.querySelector('[data-name="worker"] .node-toggle').click();
 		window.names = list => [...document.querySelectorAll(list + ' .service-name')].map(n => n.textContent).join(','); true`)
 	d.wait(`names('.machine-detail .managed-list') === 'app-a,pto-agent' && !document.querySelector('[data-control="managed"]')`)
+	d.eval(`document.querySelector('[data-name="worker"] [data-control="inventory"]').click(); true`)
+	d.wait(`location.hash === '#hosts/worker' && !document.querySelector('#host-inventory').hidden &&
+		document.querySelector('#hosts-title').textContent === 'worker · 工具清单'`)
+	d.eval(`const hostRows = () => [...document.querySelectorAll('#host-tools-table tbody tr')].map(tr => [...tr.cells].map(td => td.textContent));
+		const rowOf = id => hostRows().find(cells => cells[0] === id); true`)
+	d.wait(`rowOf('app-a')?.slice(1,5).join(',') === '内部工具,已安装,v1,v1' &&
+		rowOf('codex-cli')?.slice(1,5).join(',') === '外部工具,未安装,—,—' && hostRows().length === 4`)
+	d.eval(`document.querySelector('#host-back').click(); true`)
+	d.wait(`location.hash === '#hosts' && !!document.querySelector('#matrix a[href="#hosts/worker-2"]')`)
+	d.eval(`document.querySelector('#matrix a[href="#hosts/worker-2"]').click(); true`)
+	d.wait(`location.hash === '#hosts/worker-2' && rowOf('app-a')?.[2] === '未接入'`)
+	d.call("Page.reload", map[string]any{})
+	d.wait(`document.querySelector('#hosts-title')?.textContent === 'worker-2 · 工具清单' &&
+		document.querySelector('#host-tools-table tbody')?.innerText.includes('未接入')`)
+	d.eval(`document.querySelector('nav a[href="#fleet"]').click(); true`)
 	l.run(second, "install", []string{"worker"}, nil, nil, "succeeded")
 	l.run(third, "install", []string{"worker"}, nil, nil, "succeeded")
 	d.eval(`document.querySelector('#refresh').click(); true`)
-	d.wait(`names('.machine-detail .managed-list') === 'app-a,app-b,app-c' && document.querySelector('[data-control="managed"]')?.textContent.includes('4 项')`)
+	d.wait(`document.querySelector('[data-name="worker"] ul[aria-label="内部工具"]')?.innerText.includes('app-b') &&
+		document.querySelector('[data-name="worker"] ul[aria-label="外部工具"]')?.innerText.includes('codex-cli') &&
+		document.querySelector('[data-control="managed"]')?.textContent.includes('4 项')`)
 	d.eval(`document.querySelector('[data-control="managed"]').click(); true`)
 	d.wait(`document.querySelector('#dialog-title').textContent === 'worker · 已接入服务' &&
-		names('dialog .managed-list') === 'app-a,app-b,app-c,pto-agent'`)
+		document.querySelector('dialog ul[aria-label="内部工具"]')?.innerText.includes('pto-agent') &&
+		document.querySelector('dialog ul[aria-label="外部工具"]')?.innerText.includes('codex-cli')`)
+	d.eval(`document.querySelector('#close').click();
+		const pick = (id, value) => { const s = document.getElementById(id); s.value = value; s.dispatchEvent(new Event('change')); };
+		const groups = id => [...document.getElementById(id).querySelectorAll('optgroup')].map(g => g.label).join(',');
+		pick('map-view','versions'); pick('map-tool-category','external'); true`)
+	d.wait(`groups('map-release') === '外部工具' && document.querySelector('#map-release').options.length === 2`)
+	d.eval(fmt.Sprintf(`pick('map-release', %q); true`, third.Digest))
+	d.wait(`document.querySelector('[data-name="worker"] .node-id')?.innerText.includes('已运行 v1')`)
+	d.eval(`document.querySelector('nav a[href="#tools"]').click(); true`)
+	d.wait(`!document.querySelector('#tools').hidden && groups('tool') === '内部工具,外部工具'`)
+	d.eval(fmt.Sprintf(`pick('tool-category','external'); pick('tool', %q); window.heldOption=document.querySelector('#tool').selectedOptions[0];
+		document.querySelector('#refresh').onclick().then(() => { window.refreshed=true; }); true`, latest.Digest))
+	d.wait(`window.refreshed && groups('tool') === '外部工具' && document.querySelector('#tool').options.length === 2 &&
+		document.querySelector('#tool').selectedOptions[0] === heldOption`)
+	d.eval(`pick('tool-category','internal'); true`)
+	d.wait(`groups('tool') === '内部工具' && [...document.querySelector('#tool').options].every(o => !o.textContent.includes('codex-cli'))`)
 }
 
 func checkTopologyLinks(d *devTools) {
@@ -531,8 +572,9 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 		window.didZoom=currentZoom()>initialZoom; true`)
 	d.wait(`window.didZoom`)
 	d.eval(`document.querySelector('#map-fit').click(); document.querySelector('[data-name="node-b"] .detail-foot a').click(); true`)
-	d.wait(`document.querySelector('nav a[aria-current=page]').hash==='#hosts' && document.querySelector('#fleet-filter').value==='node-b'`)
-	d.eval(`const hostFilter=document.querySelector('#fleet-filter');hostFilter.value='';hostFilter.dispatchEvent(new Event('input'));true`)
+	d.wait(`location.hash==='#hosts/node-b' && document.querySelector('#host-tools-table tbody')?.innerText.includes('demo-service')`)
+	d.eval(`document.querySelector('#host-back').click();true`)
+	d.wait(`location.hash==='#hosts' && !document.querySelector('#host-directory').hidden`)
 	d.eval(`document.querySelector('[aria-label="node-a 的 Agent 版本记录"]').click();true`)
 	d.wait(`document.querySelector('#dialog-title').innerText==='node-a · Agent 版本记录' && document.querySelector('#dialog-body tbody')?.innerText.includes('linux/')`)
 	d.eval(`document.querySelector('#close').click();true`)

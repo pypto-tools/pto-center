@@ -194,7 +194,7 @@ function createWorkflowPage() {
     function editorStep(digest, saved) {
       const li = make('li'), row = make('div'), choice = make('select'), config = make('div');
       row.className = 'wf-edit-row';
-      selectOptions(choice, releases.map(t => [t.digest, t.manifest.id + ' · ' + t.version]), digest);
+      selectToolReleases(choice, releases, digest);
       const step = {li, choice, fields: [], release: null};
       const drafts = new Map();
       function selectRelease() {

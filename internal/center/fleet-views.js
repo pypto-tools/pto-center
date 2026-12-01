@@ -44,7 +44,7 @@ function showRolloutReceipt(r, m) {
   root.append(fields);
 }
 function createFleetViews(redraw) {
-  const view = el('map-view'), releases = el('map-release'), rounds = el('map-round');
+  const view = el('map-view'), releases = el('map-release'), category = el('map-tool-category'), rounds = el('map-round');
   const remaining = el('round-remaining'), summary = el('view-summary');
   const initial = new URL(location.href).searchParams.get('view');
   if (initial === 'versions' || initial === 'rollouts') view.value = initial;
@@ -68,20 +68,21 @@ function createFleetViews(redraw) {
     lastMode = mode;
     const versions = mode === 'versions', staging = mode === 'rollouts';
     el('view-controls').hidden = mode === 'connections';
-    releases.hidden = !versions;
+    category.hidden = releases.hidden = !versions;
     rounds.hidden = !staging || !next.rollouts?.length;
     el('round-new').hidden = !staging || next.role !== 'admin';
     if (!staging) clearRound();
     if (mode === 'connections') { if (switched) redraw(); return; }
     if (versions) {
-      selectOptions(releases, next.tools.map(t => [t.digest, t.manifest.id + ' · ' + t.version]));
+      selectToolReleases(releases, next.tools, releases.value, category.value);
       release = next.tools.find(t => t.digest === releases.value);
       releases.disabled = !release;
       const confirmed = release && next.nodes.filter(n => {
         const o = observation(n.name, release.manifest.id);
         return n.enrolled && o?.presence === 'present' && o.installedVersion === release.version && o.runningVersion === release.version;
       }).length;
-      summary.textContent = release ? '最近盘点有 ' + confirmed + ' 台已运行目标版本' : '尚无已注册的发布包';
+      summary.textContent = release ? '最近盘点有 ' + confirmed + ' 台已运行目标版本' :
+          '尚无已注册的' + (categoryNames[category.value] || '') + '发布包';
     } else if (staging) {
       const entries = (next.rollouts || []).map(r => [r.id, r.tool + ' ' + r.version + ' · ' + r.firstGroup + ' → ' + r.nextGroup + ' · ' + dateText(r.created) + ' · ' + r.id.slice(0, 6)]);
       selectOptions(rounds, entries, requestedRound || rounds.value);
@@ -120,11 +121,12 @@ function createFleetViews(redraw) {
     if (snapshot) return update(snapshot);
   }
   view.onchange = () => tryRun(changeView);
-  releases.onchange = rounds.onchange = () => { if (snapshot) tryRun(() => update(snapshot)); };
+  category.onchange = releases.onchange = rounds.onchange = () => { if (snapshot) tryRun(() => update(snapshot)); };
 
   function nodeCard(node, core) {
     if (view.value === 'versions' && release) {
-      return core ? {text: '目标版本 ' + release.version, facts: [['工具', release.manifest.id]], tone: 'neutral'} : versionCard(node, release);
+      return core ? {text: '目标版本 ' + release.version, facts: [['工具', release.manifest.id],
+        ['来源', categoryNames[toolCategory(release.manifest.source?.repository)]]], tone: 'neutral'} : versionCard(node, release);
     }
     if (view.value !== 'rollouts' || !round) return null;
     if (core) return {text: round.firstGroup + ' → ' + round.nextGroup, facts: [['目标', round.tool + ' ' + round.version], ['进度', progress(round)]], tone: 'neutral'};
@@ -159,16 +161,16 @@ function createFleetViews(redraw) {
       root.append(make('p', !tools.length ? '请先注册支持更新的工具。' : '请先在主机清单中设置两个分组。'));
       return;
     }
-    function field(text, entries, selected) {
+    function field(text) {
       const label = make('label', text), select = make('select');
-      selectOptions(select, entries, selected);
       label.append(select); root.append(label);
       return select;
     }
     const groupOptions = groups.map(g => [g, g]);
-    const bundle = field('工具和目标版本', tools.map(t => [t.digest, t.manifest.id + ' · ' + t.version]), releases.value);
-    const first = field('第一批分组', groupOptions, groups.includes('CI') ? 'CI' : groups[0]);
-    const next = field('第二批分组', groupOptions, groups.includes('User') && first.value !== 'User' ? 'User' : groups.find(g => g !== first.value));
+    const bundle = field('工具和目标版本'), first = field('第一批分组'), next = field('第二批分组');
+    selectToolReleases(bundle, tools, releases.value);
+    selectOptions(first, groupOptions, groups.includes('CI') ? 'CI' : groups[0]);
+    selectOptions(next, groupOptions, groups.includes('User') && first.value !== 'User' ? 'User' : groups.find(g => g !== first.value));
     const submit = button('预览第一批', () => previewStep({bundle:bundle.value, firstGroup:first.value, nextGroup:next.value}));
     first.onchange = next.onchange = () => { submit.disabled = first.value === next.value; };
     root.append(submit);

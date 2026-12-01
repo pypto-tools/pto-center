@@ -76,6 +76,9 @@ const presence = {
 };
 let state, tool, action, chosen = new Set(), fields = [];
 const inventoryByNode = new Map();
+const toolRepositories = new Map();
+const categoryNames = {internal: '内部工具', external: '外部工具', unknown: '来源未登记'};
+let inventoryHost = '';
 let previewGeneration = 0, historyRequest = 0, historyEnd = 0, refreshRequest = 0;
 let historyCursors = [0], historyMore = false, historyNavigating = false;
 function table(target, head, rows) {
@@ -100,6 +103,16 @@ function table(target, head, rows) {
 }
 function observation(name, id) {
   return inventoryByNode.get(name)?.get(id);
+}
+function toolCategory(repository) {
+  if (!repository) return 'unknown';
+  const slug = repository.toLowerCase();
+  return slug.startsWith('pypto-tools/') && slug !== 'pypto-tools/pto-external-tools' ? 'internal' : 'external';
+}
+function installedCategory(id, version) {
+  if (id === 'pto-agent' || id === 'pto-center') return 'internal';
+  const versions = toolRepositories.get(id);
+  return toolCategory(versions?.get(version) || versions?.values().next().value);
 }
 function modal(title) {
   ++dialogGeneration;
@@ -170,11 +183,35 @@ function dateText(seconds) {
 }
 function selectOptions(select, entries, preferred = select.value) {
   // Preserve open native menus and focus across background polling.
-  const same = select.length === entries.length && entries.every(([value, label], i) =>
-    select.options[i].value === value && select.options[i].textContent === label);
-  if (!same) select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
-  select.value = entries.some(([value]) => value === preferred) ? preferred : entries[0]?.[0] || '';
+  const same = select.length === entries.length && entries.every(([value, label, group = ''], i) => {
+    const option = select.options[i];
+    return option.value === value && option.textContent === label && (option.parentElement.label || '') === group;
+  });
+  if (!same) {
+    const items = document.createDocumentFragment();
+    let parent = items, lastGroup = '';
+    for (const [value, label, group = ''] of entries) {
+      if (group !== lastGroup) {
+        parent = group ? make('optgroup') : items;
+        if (group) { parent.label = group; items.append(parent); }
+        lastGroup = group;
+      }
+      parent.append(new Option(label, value));
+    }
+    select.replaceChildren(items);
+  }
+  const next = entries.some(([value]) => value === preferred) ? preferred : entries[0]?.[0] || '';
+  if (select.value !== next) select.value = next;
   select.disabled = !entries.length;
+}
+function selectToolReleases(select, releases, preferred = select.value, category = '') {
+  const groups = {internal: [], external: [], unknown: []};
+  for (const t of releases) {
+    const kind = toolCategory(t.manifest.source?.repository);
+    if (!category || category === kind)
+      groups[kind].push([t.digest, t.manifest.id + ' · ' + t.version, categoryNames[kind]]);
+  }
+  selectOptions(select, Object.values(groups).flat(), preferred);
 }
 function stack(first, second) {
   const box = make('div');
@@ -243,6 +280,8 @@ function showTab() {
   notices.clear();
   if (el('dialog').open) el('dialog').close();
   let tab = location.hash.slice(1);
+  inventoryHost = '';
+  if (tab.startsWith('hosts/')) { inventoryHost = tab.slice('hosts/'.length); tab = 'hosts'; }
   const tabs = ['fleet', 'hosts', 'tools', 'workflows', 'history'];
   if (!tabs.includes(tab)) tab = 'fleet';
   for (const id of tabs) el(id).hidden = id !== tab;
@@ -254,6 +293,10 @@ function showTab() {
   });
   document.body.classList.toggle('canvas-view', tab === 'fleet');
   el('page-name').textContent = document.querySelector('nav a[aria-current=page]').textContent;
+  el('hosts-title').textContent = inventoryHost ? inventoryHost + ' · 工具清单' : '主机清单';
+  el('host-directory').hidden = el('host-directory-actions').hidden = !!inventoryHost;
+  el('host-inventory').hidden = el('host-back').hidden = !inventoryHost;
+  if (tab === 'hosts' && state) fleetTable();
   if (tab === 'fleet' && state) tryRun(updateTopology);
   if (tab === 'workflows' && state) tryRun(() => workflowPage.refresh());
 }
@@ -274,6 +317,7 @@ async function showAgentVersions(name) {
 }
 function fleetTable() {
   if (!state) return;
+  if (inventoryHost) { renderHostInventory(); return; }
   const ids = [...new Set(['pto-agent', ...state.tools.map(t => t.manifest.id)])];
   const query = el('fleet-filter').value.trim().toLowerCase();
   const nodes = state.nodes.filter(n => hostGroups.matches(n) && hostMatches(n, query));
@@ -282,6 +326,11 @@ function fleetTable() {
     link.className = 'host-link ident';
     link.title = '在拓扑中查看 ' + n.name;
     const host = stack(link, groupText(n));
+    const inventory = make('a', '工具清单');
+    inventory.href = '#hosts/' + n.name;
+    inventory.className = 'text-link';
+    inventory.setAttribute('aria-label', '查看 ' + n.name + ' 的工具清单');
+    host.append(inventory);
     if (state.role === 'admin') {
       const edit = button('编辑分组', () => editGroups(n));
       edit.className = 'group-edit';
@@ -316,6 +365,26 @@ function fleetTable() {
   table(el('matrix'), ['主机 / 分组', '连接', ...ids], rows);
   el('fleet-empty').hidden = rows.length > 0;
   el('fleet-empty').textContent = state.nodes.length ? '没有匹配的主机' : '尚无已登记的主机';
+}
+function renderHostInventory() {
+  const node = state.nodes.find(n => n.name === inventoryHost);
+  const tbl = el('host-tools-table');
+  tbl.hidden = !node;
+  el('host-inventory-empty').hidden = !!node;
+  el('host-connection').textContent = node ? groupText(node) + ' · ' +
+      (node.enrolled && !node.online ? '离线 · 最近一次盘点' : connectionText(node)) : '';
+  if (!node) { tbl.replaceChildren(); return; }
+  const reports = inventoryByNode.get(node.name);
+  const ids = new Set(['pto-agent', ...state.tools.map(t => t.manifest.id), ...(reports?.keys() || [])]);
+  const groups = {internal: [], external: [], unknown: []};
+  for (const id of [...ids].sort()) {
+    const o = reports?.get(id);
+    const kind = installedCategory(id, o?.installedVersion);
+    const status = o ? presence[o.presence] || '无法判定' : node.enrolled ? '等待盘点' : '未接入';
+    groups[kind].push([id, categoryNames[kind], status, o?.installedVersion || '—',
+      o?.runningVersion || '—', o?.seen ? dateText(o.seen) : '—']);
+  }
+  table(tbl, ['工具', '来源', '安装状态', '已安装版本', '运行版本', '最近盘点'], Object.values(groups).flat());
 }
 async function renderHistory(cursors = historyCursors) {
   if (historyNavigating) return;
@@ -373,6 +442,16 @@ async function refresh() {
     if (!inventoryByNode.has(report.node)) inventoryByNode.set(report.node, new Map());
     inventoryByNode.get(report.node).set(report.tool, report);
   }
+  toolRepositories.clear();
+  // Releases arrive newest first. Keep the exact installed version's source when available.
+  for (const {manifest, version} of state.tools) {
+    if (!toolRepositories.has(manifest.id)) toolRepositories.set(manifest.id, new Map());
+    toolRepositories.get(manifest.id).set(version, manifest.source?.repository);
+  }
+  for (const publisher of state.publishers || []) {
+    if (!toolRepositories.has(publisher.tool))
+      toolRepositories.set(publisher.tool, new Map([['', publisher.repository]]));
+  }
   el('role').hidden = false;
   el('role').textContent = state.role === 'admin' ? '管理员' : '只读用户';
   el('updated').textContent = '刷新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
@@ -381,16 +460,18 @@ async function refresh() {
       e => e.hidden = state.role !== 'admin');
   renderCenterUpdate();
   publisherPage.render(state.publishers || [], state.role === 'admin');
-  const old = el('tool').value;
-  selectOptions(el('tool'), state.tools.map(t => [t.digest, t.manifest.id + ' · ' + t.version]), old);
-  if (tool?.digest !== el('tool').value)
-    chooseTool();
-  else
-    targets();
+  renderToolPicker();
   await renderHistory();
   if (!el('fleet').hidden) await updateTopology();
   if (!el('workflows').hidden) await workflowPage.refresh();
   if (request === refreshRequest) pollError = '';
+}
+function renderToolPicker() {
+  const select = el('tool'), category = el('tool-category').value;
+  selectToolReleases(select, state.tools, select.value, category);
+  el('tool-empty').textContent = category ? '尚无已注册的' + categoryNames[category] + '发布包' : '尚无已注册的工具发布包';
+  if (tool?.digest !== select.value) chooseTool();
+  else targets();
 }
 let centerRequest, centerSending = false;
 function renderCenterUpdate() {
@@ -984,6 +1065,7 @@ el('dialog').addEventListener('input', () => notices.clear(el('dialog-notice')))
 el('new-publisher').onclick = () => publisherPage.open();
 el('preview').onclick = () => tryRun(preview);
 el('tool').onchange = chooseTool;
+el('tool-category').onchange = () => { if (state) renderToolPicker(); };
 el('filter').oninput = targets;
 el('all').onclick = () => {
   ++previewGeneration;
