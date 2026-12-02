@@ -30,15 +30,7 @@ func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key st
 	inv := a.selfInventory()
 	req.Header.Set(p.AgentVersionHeader, inv.Running)
 	req.Header.Set(p.WorkerInstanceHeader, a.workerInstance)
-	req.Header.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
-	if inv.ExecutorManaged {
-		req.Header.Set(p.ExecutorManagedHeader, "1")
-	}
-	if inv.Executor {
-		req.Header.Set(p.ExecutorHeader, "1")
-	} else {
-		req.Header.Set(p.ExecutorHeader, "0")
-	}
+	setExecutorHeaders(req.Header, inv)
 	res, err := client.Do(req)
 	if err != nil {
 		return err
@@ -48,6 +40,23 @@ func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key st
 		return fmt.Errorf("host status report returned %d", res.StatusCode)
 	}
 	return nil
+}
+
+func setExecutorHeaders(h http.Header, inv p.Inventory) {
+	h.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
+	if inv.ExecutorManaged {
+		h.Set(p.ExecutorManagedHeader, "1")
+	}
+	if inv.Executor {
+		h.Set(p.ExecutorHeader, "1")
+	} else {
+		h.Set(p.ExecutorHeader, "0")
+	}
+	if inv.SignedMaintenance {
+		h.Set(p.SignedMaintenanceHeader, "1")
+	} else {
+		h.Set(p.SignedMaintenanceHeader, "0")
+	}
 }
 
 func (a Agent) monitorHost(ctx context.Context, key string) {

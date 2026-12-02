@@ -174,13 +174,7 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	h.Set(p.AgentVersionHeader, inv.Running)
 	h.Set(p.WorkerInstanceHeader, a.workerInstance)
 	h.Set(p.AgentPlatformHeader, inv.Platform)
-	h.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
-	if inv.ExecutorManaged {
-		h.Set(p.ExecutorManagedHeader, "1")
-	}
-	if inv.Executor {
-		h.Set(p.ExecutorHeader, "1")
-	}
+	setExecutorHeaders(h, inv)
 	h.Set(p.ToolPublisherHeader, "1")
 	h.Set(p.UpdateProxyHeader, "1")
 	h.Set(p.ProxyCheckHeader, "1")
@@ -432,7 +426,7 @@ func (a Agent) handle(ctx context.Context, key string, t p.Task, emit func(p.Res
 			// cannot prove that the interrupted action was read-only.
 		} else {
 			action, ok := tool.Manifest.Action(t.Action)
-			if !ok || t.Tool != tool.Manifest.ID || t.Version != tool.Version {
+			if !ok || t.Tool != tool.Manifest.ID || t.Version != tool.TargetVersion() {
 				return fail(errors.New("task does not match registered release or action"))
 			}
 			j.Effect = action.Effect

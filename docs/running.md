@@ -241,6 +241,10 @@ systemctl is-active pto-executor.socket
 
 已部署的原生服务映射位于 `/home/pypto-tools/pto-agent/config/executor-units.json`。主机管理员修改后，执行 `sudo systemctl try-restart pto-executor.service` 使运行中的执行器重新加载。需要安装特定系统软件包或操作原有目录的工具，可预置该动作对应的维护单元。[系统操作和维护单元约定](tool-integration.md#接入需要-root-的动作)
 
+使用随包分发的维护程序时，已有 v0.4.0 环境先升级 Center、Agent 和执行器到 v0.5.0 或兼容后续版本，再登记工具包。管理员在「工具与配置」选中工具版本，点「审核维护程序」下载并核对程序，批准目标主机分组。再选中安装、更新或回退，点「设置 root 动作授权」放行需要的动作。两处授权应覆盖同一分组，组内新接入的主机也能使用。每台主机自动使用自己的更新代理，安装任务会显示环境检查、安装和验收结果。
+
+后续软件版本继续使用相同的维护程序时，原批准自动生效。维护代码变化时，页面会给出新程序的 SHA-256，管理员只需为这份代码批准一次。在旧版本的页面可以撤销其批准，已经排队且尚未开始的任务也会重新核对。[签名维护程序约定](tool-integration.md#随发布包分发维护程序)
+
 #### 手动安装
 
 在目标机准备 `pto-agent` 普通服务账号和 `/home/pypto-tools/pto-agent/{app,config,state}`。把匹配该机 Linux 架构的基础程序放入 `app/pto-agent`。将注册码写入 `config/invite`，发布公钥放入 `config/release.pub`，签发中心 TLS 证书的 CA 放入 `config/center-ca.pem`。服务账号需要能读取这三个文件，并拥有可写、允许执行、模式为 `0700` 的 `state/`。

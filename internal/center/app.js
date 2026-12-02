@@ -105,6 +105,9 @@ function table(target, head, rows) {
 function observation(name, id) {
   return inventoryByNode.get(name)?.get(id);
 }
+function targetVersion(release) {
+  return release.manifest.softwareVersion || release.version;
+}
 function toolCategory(repository) {
   if (!repository) return 'unknown';
   const slug = repository.toLowerCase();
@@ -498,9 +501,11 @@ async function refresh() {
   }
   toolRepositories.clear();
   // Releases arrive newest first. Keep the exact installed version's source when available.
-  for (const {manifest, version} of state.tools) {
+  for (const release of state.tools) {
+    const {manifest} = release;
     if (!toolRepositories.has(manifest.id)) toolRepositories.set(manifest.id, new Map());
-    toolRepositories.get(manifest.id).set(version, manifest.source?.repository);
+    const sources = toolRepositories.get(manifest.id), version = targetVersion(release);
+    if (!sources.has(version)) sources.set(version, manifest.source?.repository);
   }
   for (const publisher of state.publishers || []) {
     if (!toolRepositories.has(publisher.tool))
@@ -587,6 +592,8 @@ function chooseTool() {
   action = null;
   fields = [];
   el('executor-grants').hidden = true;
+  el('maintenance-grants').hidden = !next?.maintenanceDigest || state.role !== 'admin';
+  el('maintenance-grants').onclick = () => tryRun(() => reviewMaintenance(next));
   if (!tool) return;
   el('actions').replaceChildren();
   const all = [
@@ -616,6 +623,8 @@ function matches(n) {
 function targetHint(n, id = action?.id) {
   if (!n.enrolled) return '未接入';
   if (tool.manifest.systemActions?.[id] && !observation(n.name, 'pto-agent')?.executor) return '尚未上报 root 执行器';
+  if (tool.manifest.systemActions?.[id] === 'signed-maintenance' && !observation(n.name, 'pto-agent')?.signedMaintenance)
+    return '请先升级 Agent 和执行器以支持签名维护程序';
   const o = observation(n.name, tool.manifest.id);
   if (tool.manifest.id === 'pto-agent' || tool.manifest.id === 'pto-executor') {
     const component = tool.manifest.id === 'pto-executor' ? '执行器' : 'Agent';
@@ -630,7 +639,7 @@ function targetHint(n, id = action?.id) {
   if (id === 'install') return o.presence === 'absent' ? '' : presence[o.presence] || '无法判定';
   if (o.presence !== 'present') return presence[o.presence] || '无法判定';
   if (o.capabilities && !o.capabilities.includes(id)) return '不支持此操作';
-  return versionActionHint(o.installedVersion, tool.version, id);
+  return versionActionHint(o.installedVersion, targetVersion(tool), id);
 }
 function versionActionHint(installed, targetVersion, id) {
   if (id !== 'update' && id !== 'rollback') return '';
@@ -1011,19 +1020,35 @@ function groupEditor(root, current, grants = false) {
 }
 async function editExecutorGrants(selectedTool, selectedAction, operation) {
   const root = modal(selectedTool.manifest.id + ' · ' + selectedAction.title);
-  const summary = make('p', 'root 操作 · ' + operation);
+  const summary = make('p', operation === 'signed-maintenance'
+    ? '选择可以执行此 root 动作的主机分组。分组还需批准本次使用的维护程序。'
+    : 'root 操作 · ' + operation);
   root.append(summary);
-  const bundle = selectedTool.digest, action = selectedAction.id;
-  const current = await api('executor-grants?' + new URLSearchParams({bundle, action}));
-  if (!summary.isConnected || !el('dialog').open) return;
+  await editGrantGroups(root, summary, 'executor-grants', {bundle: selectedTool.digest, action: selectedAction.id}, '保存授权');
+}
+async function reviewMaintenance(selectedTool) {
+  const root = modal('审核维护程序 · ' + selectedTool.manifest.id);
+  const summary = make('p', selectedTool.manifest.source.repository + ' · ' + selectedTool.version);
+  const digest = make('code', selectedTool.maintenanceDigest);
+  digest.className = 'ident';
+  const bundle = selectedTool.digest;
+  const download = button('下载维护程序', () => downloadFile(
+      '/api/maintenance-program?' + new URLSearchParams({bundle}), selectedTool.manifest.id + '-maintenance'));
+  root.append(summary, make('p', '维护程序 SHA-256'), digest, download,
+      make('p', '批准后，所选分组可在已授权的动作中运行这份代码。软件更新沿用相同代码时无需再次批准。清除分组可撤销批准。'));
+  await editGrantGroups(root, summary, 'maintenance-grants', {bundle, maintenanceDigest: selectedTool.maintenanceDigest}, '保存维护程序批准范围');
+}
+async function editGrantGroups(root, marker, endpoint, change, label) {
+  const current = await api(endpoint + '?' + new URLSearchParams(change));
+  if (!marker.isConnected || !el('dialog').open) return;
   const groups = groupEditor(root, current, true);
   const editor = root.querySelector('fieldset');
-  const save = button('保存授权', async () => {
+  const save = button(label, async () => {
     if (save.disabled) return;
     const requested = groups();
     editor.disabled = save.disabled = true;
     try {
-      await api('executor-grants', {bundle, action, expectedGroups: current, groups: requested});
+      await api(endpoint, {...change, expectedGroups: current, groups: requested});
       await finishDialog(save);
     } finally {
       editor.disabled = save.disabled = false;
@@ -1203,15 +1228,16 @@ el('center-upgrade').onclick = () => tryRun(report => switchCenter(el('center-up
 el('center-rollback').onclick = () => tryRun(report => switchCenter('rollback', report));
 el('refresh').onclick = () => tryRun(() => refresh());
 el('logout').onclick = () => tryRun(webSession.logout);
-el('download-workflow').onclick = () => tryRun(async () => {
-  const response = await webSession.request('/tool-release.yml');
-  if (!response.ok) throw Error('下载发布工作流失败');
+async function downloadFile(path, name) {
+  const response = await webSession.request(path);
+  if (!response.ok) throw Error('下载文件失败（HTTP ' + response.status + '）');
   const link = make('a');
   link.href = URL.createObjectURL(await response.blob());
-  link.download = 'publish-tool.yml';
+  link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-});
+}
+el('download-workflow').onclick = () => tryRun(() => downloadFile('/tool-release.yml', 'publish-tool.yml'));
 el('close').onclick = () => el('dialog').close();
 el('dialog').addEventListener('close', () => {
   if (!el('dialog').open) notices.clear(el('dialog-notice'));

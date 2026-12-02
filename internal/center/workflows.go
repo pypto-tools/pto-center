@@ -302,9 +302,9 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		}
 	}
 	operations := w.operations()
-	scopes := make([]string, len(operations))
+	scopes := make([]executorScopes, len(operations))
 	for i, op := range operations {
-		scopes[i] = s.grantScope(tools[op.step-1], op.action)
+		scopes[i] = s.executorScopes(tools[op.step-1], op.action)
 	}
 	for _, node := range nodes {
 		var enrolled, busy bool
@@ -323,7 +323,7 @@ func (s *Store) StartWorkflow(actor string, in WorkflowStart) (string, error) {
 		for i, op := range operations {
 			tool := tools[op.step-1]
 			task := p.Task{Node: node, Tool: tool.Manifest.ID, Action: op.action}
-			if err := checkExecutorScope(tx, scopes[i], task); err != nil {
+			if err := scopes[i].check(tx, task); err != nil {
 				var denied executorDenied
 				if errors.As(err, &denied) {
 					return "", workflowInputError(denied)

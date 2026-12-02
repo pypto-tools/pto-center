@@ -187,6 +187,16 @@ class Installation(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
+    def test_bootstrap_contains_the_matching_installer_source(self):
+        archive_builder = load("release_packager", "scripts/package-release.py")
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "bootstrap.tar.gz"
+            archive_builder.write_bootstrap(archive, {"pto-agent": b"agent"}, root)
+            with tarfile.open(archive, "r:gz") as bootstrap:
+                self.assertEqual(bootstrap.extractfile("deploy/install-agent.py").read(),
+                                 (root / "deploy/install-agent.py").read_bytes())
+
     def test_verifies_signed_inputs_and_packages_only_public_agent_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)

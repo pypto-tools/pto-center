@@ -360,7 +360,12 @@ func readRelease(dir, version, payload string) (p.Release, error) {
 		}
 	}
 	if payload != "" {
-		r.Payload, err = read(payload)
+		if r.Payload, err = read(payload); err != nil {
+			return r, err
+		}
+	}
+	if m.MaintenanceProgram != "" {
+		r.MaintenanceProgram, err = read(m.MaintenanceProgram)
 	}
 	return r, err
 }

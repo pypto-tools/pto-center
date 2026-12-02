@@ -292,7 +292,9 @@ func (s *Server) AdminHandler() http.Handler {
 					return
 				}
 				respond(w, 200, history)
-			case "/api/executor-grants":
+			case "/api/maintenance-program":
+				s.maintenanceProgram(w, r, admin)
+			case "/api/executor-grants", "/api/maintenance-grants":
 				s.executorGrants(w, r, admin)
 			case "/api/rollout":
 				id := r.URL.Query().Get("id")
@@ -349,7 +351,7 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
-		case "/api/executor-grants":
+		case "/api/executor-grants", "/api/maintenance-grants":
 			s.executorGrants(w, r, admin)
 		case "/api/tool-publisher", "/api/check-tool-release":
 			if !admin {
@@ -760,7 +762,8 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	}
 	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	dispatch := dispatchPeer{credentialHash: p.Hash([]byte(key)), publishers: r.Header.Get(p.ToolPublisherHeader) == "1",
-		proxy: r.Header.Get(p.UpdateProxyHeader) == "1", executorUpdates: r.Header.Get(p.ExecutorUpdatesHeader) == "1"}
+		proxy: r.Header.Get(p.UpdateProxyHeader) == "1", executorUpdates: r.Header.Get(p.ExecutorUpdatesHeader) == "1",
+		signedBundles: r.Header.Get(p.SignedMaintenanceHeader) == "0" || r.Header.Get(p.SignedMaintenanceHeader) == "1"}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	s.mu.Lock()

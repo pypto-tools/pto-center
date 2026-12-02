@@ -13,9 +13,30 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
+
+func TestSignedMaintenanceFailureReceipt(t *testing.T) {
+	journal := t.TempDir()
+	for _, tc := range []struct{ script, status, summary string }{
+		{"exit 23", "failed", "exit status 23"},
+		{"exec /bin/sleep 60", "unknown", "中断"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		task := p.Task{ID: p.Hash([]byte(tc.script)), Action: "custom.refresh"}
+		release := p.Release{MaintenanceProgram: []byte("#!/bin/sh\n" + tc.script + "\n")}
+		result := signedMaintenance(ctx, journal, task, release)
+		cancel()
+		if result.Status != tc.status || !strings.Contains(result.Summary, tc.summary) {
+			t.Fatalf("%s: %+v", tc.script, result)
+		}
+		if _, err := os.Stat(filepath.Join(journal, "requests", task.ID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("private task directory survived termination", err)
+		}
+	}
+}
 
 func TestManagedDeploymentRecovery(t *testing.T) {
 	ctx := context.Background()

@@ -165,8 +165,11 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 		return failure("failed", err)
 	}
 	op := tool.Manifest.SystemActions[t.Action]
-	if op == "" || tool.Digest != t.Bundle || tool.Manifest.ID != t.Tool || tool.Version != t.Version {
+	if op == "" || tool.Digest != t.Bundle || tool.Manifest.ID != t.Tool || tool.TargetVersion() != t.Version {
 		return failure("failed", errors.New("签名包与系统操作不匹配"))
+	}
+	if op == p.SignedMaintenance && auth.ApprovedMaintenanceDigest != tool.MaintenanceDigest {
+		return failure("failed", errors.New("维护程序 SHA-256 与 Center 管理员批准的代码不符"))
 	}
 	action, _ := tool.Manifest.Action(t.Action)
 	form := action.Input
@@ -189,8 +192,12 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 		}
 	}
 	// Re-check membership and dispatch after downloading/verifying the payload.
-	if _, err = s.authorize(ctx, id, hash, key); err != nil {
+	fresh, err := s.authorize(ctx, id, hash, key)
+	if err != nil {
 		return failure("failed", err)
+	}
+	if op == p.SignedMaintenance && fresh.ApprovedMaintenanceDigest != tool.MaintenanceDigest {
+		return failure("failed", errors.New("维护程序授权已变化，请在 Center 核对"))
 	}
 	if err = ctx.Err(); err != nil {
 		return failure("failed", err)
@@ -203,9 +210,12 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 	operation, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var result p.Result
-	if op == "native-maintenance" {
+	switch op {
+	case p.SignedMaintenance:
+		result = signedMaintenance(operation, s.journal, t, bundle.Release)
+	case "native-maintenance":
 		result = s.host.maintenance(operation, s.journal, t, bundle.Release)
-	} else {
+	default:
 		result = s.host.apply(operation, t, op, bundle.Release)
 	}
 	out, _ := json.Marshal(receipt{Hash: hash, Result: result})
@@ -223,6 +233,7 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
 		w.Header().Set(p.UpdateProxyHeader, "1")
+		w.Header().Set(p.SignedMaintenanceHeader, "1")
 		w.Header().Set(p.ExecutorVersionHeader, buildversion.Current())
 		w.WriteHeader(http.StatusNoContent)
 		return

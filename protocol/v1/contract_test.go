@@ -4,9 +4,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	p "github.com/pypto-tools/pto-center/protocol/v1"
 	"os"
 	"testing"
+
+	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
 
 func TestManifestAndSignature(t *testing.T) {
@@ -71,5 +72,46 @@ func TestManifestAndSignature(t *testing.T) {
 	bundle.Release.Version = "v2"
 	if _, err := bundle.Verify(pub); err == nil {
 		t.Fatal("accepted modified version")
+	}
+}
+
+func TestSignedMaintenanceDeclaration(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, path, program, release, software string
+		valid                                          bool
+	}{
+		{"ordinary version", "install", "bin/maint", "program", "v1.2.0", "", true},
+		{"packaging revision", "install", "bin/maint", "program", "v1.2.0+pto.1", "v1.2.0", true},
+		{"missing program", "install", "bin/maint", "", "v1.2.0", "", false},
+		{"missing path", "install", "", "program", "v1.2.0", "", false},
+		{"undeclared program", "", "", "program", "v1.2.0", "", false},
+		{"orphan path", "", "maint", "", "v1.2.0", "", false},
+		{"outside checkout", "install", "../maint", "program", "v1.2.0", "", false},
+		{"privileged read", "probe", "maint", "program", "v1.2.0", "", false},
+		{"unrelated upstream", "install", "maint", "program", "v1.2.0+pto.1", "v1.3.0", false},
+		{"unversioned revision", "install", "maint", "program", "v1.2.0", "v1.2.0", false},
+		{"invalid revision", "install", "maint", "program", "v1.2.0+.", "v1.2.0", false},
+		{"invalid upstream semver", "install", "maint", "program", "v1+pto.1", "v1", false},
+		{"revision without signed program", "", "", "", "v1.2.0+pto.1", "v1.2.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := p.Manifest{APIVersion: "pto-center/v1", ID: "cli", Source: p.Source{Type: "git", Repository: "org/tools"},
+				Adapter: "adapter", Capabilities: []string{"probe", "install"}, MaintenanceProgram: tc.path, SoftwareVersion: tc.software}
+			if tc.action != "" {
+				m.SystemActions = map[string]string{tc.action: p.SignedMaintenance}
+			}
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := p.Release{Manifest: raw, Version: tc.release, Adapter: []byte("probe"), MaintenanceProgram: []byte(tc.program)}
+			tool, err := r.Inspect()
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+			if tc.valid && (tool.Version != tc.release || tool.TargetVersion() != "v1.2.0") {
+				t.Fatalf("bundle %q, installed %q", tool.Version, tool.TargetVersion())
+			}
+		})
 	}
 }

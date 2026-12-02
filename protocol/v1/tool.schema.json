@@ -60,8 +60,16 @@
     "systemActions": {
       "type": "object",
       "additionalProperties": {
-        "enum": ["deploy", "configure", "restart", "reload", "start", "stop", "restart-native", "reload-native", "native-maintenance"]
+        "enum": ["deploy", "configure", "restart", "reload", "start", "stop", "restart-native", "reload-native", "native-maintenance", "signed-maintenance"]
       }
+    },
+    "maintenanceProgram": {
+      "type": "string",
+      "minLength": 1
+    },
+    "softwareVersion": {
+      "type": "string",
+      "minLength": 1
     },
     "configSchema": {
       "type": "string",

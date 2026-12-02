@@ -128,3 +128,63 @@ func TestAuthenticatedTaskReplayAndIndependentVerification(t *testing.T) {
 		t.Fatal(res)
 	}
 }
+
+func TestSignedMaintenanceRequiresApprovedBytesAtExecution(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	program := []byte("#!/bin/sh\nexit 0\n")
+	release := p.Release{Manifest: json.RawMessage(`{"apiVersion":"pto-center/v1","id":"example","source":{"type":"git","repository":"org/example"},"adapter":"adapter","maintenanceProgram":"maintenance","capabilities":["probe","install"],"systemActions":{"install":"signed-maintenance"}}`),
+		Adapter: []byte("read-only probe"), Version: "v1.0.0", MaintenanceProgram: program}
+	raw, _ := json.Marshal(release)
+	bundle := p.Bundle{Release: release, Signature: ed25519.Sign(priv, raw)}
+	tool, err := bundle.Verify(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := p.Task{ID: strings.Repeat("1", 64), Node: "node-a", Tool: "example", Action: "install", Bundle: tool.Digest, Version: tool.Version, RequiresExecutor: true}
+	for _, tc := range []struct {
+		name, first, second string
+		wantCalls           int32
+	}{
+		{"missing", "", "", 1},
+		{"whole-release", tool.Digest, tool.Digest, 1},
+		{"changed-after-download", p.Hash(program), p.Hash([]byte("different program")), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			center := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/executor-tasks/" + task.ID:
+					digest := tc.first
+					if calls.Add(1) > 1 {
+						digest = tc.second
+					}
+					json.NewEncoder(w).Encode(p.ExecutorTask{Task: task, ApprovedMaintenanceDigest: digest})
+				case "/bundles/" + tool.Digest:
+					json.NewEncoder(w).Encode(bundle)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer center.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(center.Certificate())
+			root := t.TempDir()
+			journal := filepath.Join(root, "journal")
+			host := Host{Directory: filepath.Join(root, "services"), Systemctl: func(context.Context, ...string) error {
+				t.Fatal("unapproved system operation")
+				return nil
+			}}
+			s, err := New(task.Node, center.URL, &tls.Config{RootCAs: roots}, pub, journal, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := s.apply(context.Background(), task.ID, task.Fingerprint(), strings.Repeat("2", 64))
+			if res.Status != "failed" || calls.Load() != tc.wantCalls {
+				t.Fatalf("result %+v, authorization calls %d", res, calls.Load())
+			}
+			if _, err := os.Stat(filepath.Join(journal, task.ID+".json")); !os.IsNotExist(err) {
+				t.Fatal("unapproved operation reached execution", err)
+			}
+		})
+	}
+}

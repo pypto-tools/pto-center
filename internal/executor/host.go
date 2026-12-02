@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -38,12 +39,7 @@ func (h Host) maintenance(ctx context.Context, journal string, t p.Task, r p.Rel
 	if err != nil || typ != "oneshot" {
 		return failure("failed", fmt.Errorf("需要预置 Type=oneshot 的维护单元 %s", unit))
 	}
-	base := filepath.Join(journal, "requests")
-	if err = trustedDirectory(base, 0700); err != nil {
-		return failure("failed", err)
-	}
-	dir := filepath.Join(base, t.ID)
-	proxyFile := filepath.Join(dir, "update-proxy.env")
+	proxyFile := filepath.Join(journal, "requests", t.ID, "update-proxy.env")
 	if t.UpdateProxy != "" {
 		if err := t.UpdateProxy.Validate(); err != nil {
 			return failure("failed", err)
@@ -55,17 +51,11 @@ func (h Host) maintenance(ctx context.Context, journal string, t p.Task, r p.Rel
 			return failure("failed", err)
 		}
 	}
-	if err = os.Mkdir(dir, 0700); err != nil {
+	dir, err := stageMaintenanceRequest(journal, t, r.Payload)
+	if err != nil {
 		return failure("failed", err)
 	}
-	raw, err := json.Marshal(t)
-	if err == nil {
-		err = f.Create(filepath.Join(dir, "task.json"), raw, 0400)
-	}
-	if err == nil {
-		err = f.Create(filepath.Join(dir, "payload"), r.Payload, 0400)
-	}
-	if err == nil && t.UpdateProxy != "" {
+	if t.UpdateProxy != "" {
 		// Only these four validated variables enter the root-owned EnvironmentFile.
 		err = f.Create(proxyFile, []byte(strings.Join(t.UpdateProxy.Environment(), "\n")+"\n"), 0400)
 	}
@@ -80,6 +70,57 @@ func (h Host) maintenance(ctx context.Context, journal string, t p.Task, r p.Rel
 		return failure("unknown", err)
 	}
 	return p.Result{Status: "succeeded", Summary: "本机维护单元已完成 " + unit}
+}
+
+// Only the executor creates these inputs, from the task fetched directly from
+// the Center and the independently verified release.
+func stageMaintenanceRequest(journal string, t p.Task, payload []byte) (string, error) {
+	base := filepath.Join(journal, "requests")
+	if err := trustedDirectory(base, 0700); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, t.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(t)
+	if err == nil {
+		err = f.Create(filepath.Join(dir, "task.json"), raw, 0400)
+	}
+	if err == nil {
+		err = f.Create(filepath.Join(dir, "payload"), payload, 0400)
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func signedMaintenance(ctx context.Context, journal string, t p.Task, release p.Release) p.Result {
+	dir, err := stageMaintenanceRequest(journal, t, release.Payload)
+	if err != nil {
+		return failure("failed", err)
+	}
+	defer os.RemoveAll(dir)
+	program := filepath.Join(dir, "maintenance")
+	if err = f.Create(program, release.MaintenanceProgram, 0500); err != nil {
+		return failure("failed", err)
+	}
+	cmd := exec.CommandContext(ctx, program)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=" + dir}, t.UpdateProxy.Environment()...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err = cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() != nil || errors.As(err, &exit) && exit.ExitCode() < 0 {
+			return failure("unknown", fmt.Errorf("签名维护程序中断，请核对本机状态：%w", err))
+		}
+		return failure("failed", fmt.Errorf("签名维护程序执行失败：%w", err))
+	}
+	return p.Result{Status: "succeeded", Summary: "签名维护程序已完成 " + t.Action}
 }
 
 // The install paths have trusted parents. All subdirectories are created and

@@ -13,10 +13,29 @@ import (
 )
 
 type grantChange struct {
-	Bundle   string   `json:"bundle"`
-	Action   string   `json:"action"`
-	Expected []string `json:"expectedGroups"`
-	Groups   []string `json:"groups"`
+	Bundle            string   `json:"bundle"`
+	Action            string   `json:"action"`
+	MaintenanceDigest string   `json:"maintenanceDigest,omitempty"`
+	Expected          []string `json:"expectedGroups"`
+	Groups            []string `json:"groups"`
+}
+
+func (s *Store) publisherFingerprint(tool p.Tool) string {
+	if tool.Publisher != nil {
+		return p.Hash(tool.Publisher.PublicKey)
+	}
+	return p.Hash(s.key)
+}
+
+// The same reviewed code is reusable across software versions and actions of
+// this tool. Action contracts and node group membership are checked separately.
+func (s *Store) maintenanceScope(tool p.Tool) string {
+	if tool.Manifest.MaintenanceProgram == "" || !p.Digest.MatchString(tool.MaintenanceDigest) {
+		return ""
+	}
+	raw, _ := json.Marshal([]string{"maintenance-program/v1", tool.Manifest.ID,
+		strings.ToLower(tool.Manifest.Source.Repository), s.publisherFingerprint(tool), tool.MaintenanceDigest})
+	return p.Hash(raw)
 }
 
 // Keep the approval across versions only for the same publisher, input
@@ -33,16 +52,12 @@ func (s *Store) grantScope(tool p.Tool, id string) string {
 		config = tool.Schema
 		configVersion = tool.Manifest.ConfigSchemaVersion
 	}
-	publisher := p.Hash(s.key)
-	if tool.Publisher != nil {
-		publisher = p.Hash(tool.Publisher.PublicKey)
-	}
 	input := a.Input
 	if input == nil {
 		input = p.ClosedInput()
 	}
 	raw, _ := json.Marshal([]any{tool.Manifest.ID, strings.ToLower(tool.Manifest.Source.Repository),
-		publisher, id, op, input, config, configVersion})
+		s.publisherFingerprint(tool), id, op, input, config, configVersion})
 	return p.Hash(raw)
 }
 
@@ -50,13 +65,28 @@ type executorDenied string
 
 func (e executorDenied) Error() string { return string(e) }
 
-func (s *Store) checkExecutorGrant(tx *sql.Tx, tool p.Tool, t p.Task) error {
-	return checkExecutorScope(tx, s.grantScope(tool, t.Action), t)
+type executorScopes struct {
+	action, operation, program string
 }
 
-func checkExecutorScope(tx *sql.Tx, scope string, t p.Task) error {
-	if scope == "" {
+func (s *Store) executorScopes(tool p.Tool, action string) executorScopes {
+	scopes := executorScopes{action: s.grantScope(tool, action), operation: tool.Manifest.SystemActions[action]}
+	if scopes.operation == p.SignedMaintenance {
+		scopes.program = s.maintenanceScope(tool)
+	}
+	return scopes
+}
+
+func (s *Store) checkExecutorGrant(tx *sql.Tx, tool p.Tool, t p.Task) error {
+	return s.executorScopes(tool, t.Action).check(tx, t)
+}
+
+func (scopes executorScopes) check(tx *sql.Tx, t p.Task) error {
+	if scopes.operation == "" {
 		return nil
+	}
+	if scopes.action == "" {
+		return executorDenied("该系统操作缺少有效的动作授权范围")
 	}
 	agent, err := agentObservation(tx, t.Node)
 	if err != nil {
@@ -65,20 +95,30 @@ func checkExecutorScope(tx *sql.Tx, scope string, t p.Task) error {
 	if agent == nil || !agent.Executor {
 		return executorDenied(t.Node + " 尚未上报节点 root 执行器，请升级 Agent 并核对 pto-executor.socket")
 	}
-	var ok bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM executor_grants g JOIN nodes n ON n.name=?
+	if scopes.operation == p.SignedMaintenance && !agent.SignedMaintenance {
+		return executorDenied(t.Node + " 需要升级 Agent 和执行器以支持签名维护程序")
+	}
+	var actionAllowed, programAllowed bool
+	err = tx.QueryRow(`SELECT count(*)>0, count(review.scope)>0 FROM executor_grants g JOIN nodes n ON n.name=?
+		LEFT JOIN executor_grants review ON review.scope=? AND review.group_name=g.group_name
 		WHERE g.scope=? AND (g.group_name=n.group_name OR EXISTS(
-		SELECT 1 FROM node_extra_groups e WHERE e.node=n.name AND e.label=g.group_name)))`,
-		t.Node, scope).Scan(&ok)
-	if err == nil && !ok {
+		SELECT 1 FROM node_extra_groups e WHERE e.node=n.name AND e.label=g.group_name))`,
+		t.Node, scopes.program, scopes.action).Scan(&actionAllowed, &programAllowed)
+	if err != nil {
+		return err
+	}
+	if !actionAllowed {
 		return executorDenied(fmt.Sprintf("%s 所属分组尚未获准执行 %s 的 root 动作 %s", t.Node, t.Tool, t.Action))
 	}
-	return err
+	if scopes.operation == p.SignedMaintenance && (scopes.program == "" || !programAllowed) {
+		return executorDenied(fmt.Sprintf("%s 的动作授权分组尚未批准 %s 的这份维护代码，请在「审核维护程序」中核对", t.Node, t.Tool))
+	}
+	return nil
 }
 
 var errGrantsChanged = errors.New("分组授权已被修改，请重新打开放行设置")
 
-func (s *Store) executorGroups(in grantChange, write bool) ([]string, error) {
+func (s *Store) executorGroups(in grantChange, write, program bool) ([]string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -88,8 +128,19 @@ func (s *Store) executorGroups(in grantChange, write bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	scope := s.grantScope(tool, in.Action)
+	var scope string
+	if program {
+		if write && (in.MaintenanceDigest == "" || in.MaintenanceDigest != tool.MaintenanceDigest) {
+			return nil, errors.New("请核对并提交所选维护程序的完整 SHA-256")
+		}
+		scope = s.maintenanceScope(tool)
+	} else {
+		scope = s.grantScope(tool, in.Action)
+	}
 	if scope == "" {
+		if program {
+			return nil, errors.New("该版本没有可审核的签名维护程序")
+		}
 		return nil, errors.New("该动作未声明系统操作")
 	}
 	rows, err := tx.Query("SELECT group_name FROM executor_grants WHERE scope=? ORDER BY group_name", scope)
@@ -146,7 +197,7 @@ func (s *Server) executorGrants(w http.ResponseWriter, r *http.Request, admin bo
 			return
 		}
 	}
-	groups, err := s.Store.executorGroups(in, write)
+	groups, err := s.Store.executorGroups(in, write, r.URL.Path == "/api/maintenance-grants")
 	if err != nil {
 		code := 400
 		if errors.Is(err, errGrantsChanged) {
@@ -156,6 +207,50 @@ func (s *Server) executorGrants(w http.ResponseWriter, r *http.Request, admin bo
 		return
 	}
 	respond(w, 200, groups)
+}
+
+// Return the exact signed bytes that the executor would stage on the node.
+func (s *Server) maintenanceProgram(w http.ResponseWriter, r *http.Request, admin bool) {
+	if !admin {
+		http.Error(w, "administrator required", http.StatusForbidden)
+		return
+	}
+	digest := r.URL.Query().Get("bundle")
+	if !p.Digest.MatchString(digest) {
+		problem(w, http.StatusBadRequest, errors.New("invalid release digest"))
+		return
+	}
+	var raw, meta []byte
+	err := s.Store.db.QueryRowContext(r.Context(), "SELECT raw,meta FROM bundles WHERE digest=?", digest).Scan(&raw, &meta)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	var bundle p.Bundle
+	var registered p.Tool
+	if err != nil || json.Unmarshal(meta, &registered) != nil || json.Unmarshal(raw, &bundle) != nil {
+		http.Error(w, "读取发布包失败", http.StatusInternalServerError)
+		return
+	}
+	if registered.MaintenanceDigest == "" {
+		http.NotFound(w, r)
+		return
+	}
+	var verified p.Tool
+	if registered.Publisher != nil {
+		verified, err = registered.Publisher.Verify(bundle)
+	} else {
+		verified, err = bundle.Verify(s.Store.key)
+	}
+	if err != nil || verified.Digest != digest || verified.MaintenanceDigest != registered.MaintenanceDigest {
+		http.Error(w, "维护程序与已登记的签名包不符", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+verified.Manifest.ID+`-maintenance"`)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(bundle.Release.MaintenanceProgram)
 }
 
 func (s *Store) executorTask(node, key, id string) (p.ExecutorTask, error) {
@@ -189,6 +284,9 @@ func (s *Store) executorTask(node, key, id string) (p.ExecutorTask, error) {
 	}
 	if err = s.checkExecutorGrant(tx, tool, out.Task); err != nil {
 		return out, err
+	}
+	if tool.Manifest.SystemActions[out.Task.Action] == p.SignedMaintenance {
+		out.ApprovedMaintenanceDigest = tool.MaintenanceDigest
 	}
 	out.Publisher = tool.Publisher
 	return out, nil

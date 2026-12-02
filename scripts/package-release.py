@@ -25,6 +25,8 @@ def write_bootstrap(dest, images, repo):
                     ("bin/" + name, data, 0o755),
                     ("deploy/" + name + ".service", (repo / "deploy" / (name + ".service")).read_bytes(), 0o644),
                 ]
+                if name == "pto-agent":
+                    entries.append(("deploy/install-agent.py", (repo / "deploy/install-agent.py").read_bytes(), 0o755))
                 if name == "pto-executor":
                     entries.extend(("deploy/" + unit, (repo / "deploy" / unit).read_bytes(), 0o644)
                                    for unit in ("pto-executor.socket", "pto-managed@.service",
