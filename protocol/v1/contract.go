@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	js "github.com/santhosh-tekuri/jsonschema/v5"
 )
 
@@ -50,6 +51,8 @@ type Manifest struct {
 	ConfigSchemaVersion int               `json:"configSchemaVersion,omitempty"`
 	Actions             []Action          `json:"actions,omitempty"`
 	SystemActions       map[string]string `json:"systemActions,omitempty"`
+	MaintenanceProgram  string            `json:"maintenanceProgram,omitempty"`
+	SoftwareVersion     string            `json:"softwareVersion,omitempty"`
 }
 type Action struct {
 	ID     string `json:"id"`
@@ -76,24 +79,35 @@ func (m Manifest) Action(id string) (Action, bool) {
 }
 
 type Release struct {
-	Manifest      json.RawMessage   `json:"manifest"`
-	Version       string            `json:"version"`
-	Schema        Values            `json:"configSchema,omitempty"`
-	Adapter       []byte            `json:"adapter"`
-	Payload       []byte            `json:"payload,omitempty"`
-	ExecutorUnits map[string][]byte `json:"executorUnits,omitempty"`
+	Manifest           json.RawMessage   `json:"manifest"`
+	Version            string            `json:"version"`
+	Schema             Values            `json:"configSchema,omitempty"`
+	Adapter            []byte            `json:"adapter"`
+	Payload            []byte            `json:"payload,omitempty"`
+	ExecutorUnits      map[string][]byte `json:"executorUnits,omitempty"`
+	MaintenanceProgram []byte            `json:"maintenanceProgram,omitempty"`
 }
 type Bundle struct {
 	Release   Release `json:"release"`
 	Signature []byte  `json:"signature"`
 }
 type Tool struct {
-	Manifest  Manifest       `json:"manifest"`
-	Version   string         `json:"version"`
-	Schema    Values         `json:"schema,omitempty"`
-	Digest    string         `json:"digest"`
-	Platforms []string       `json:"platforms,omitempty"`
-	Publisher *ToolPublisher `json:"publisher,omitempty"`
+	Manifest          Manifest       `json:"manifest"`
+	Version           string         `json:"version"`
+	Schema            Values         `json:"schema,omitempty"`
+	Digest            string         `json:"digest"`
+	MaintenanceDigest string         `json:"maintenanceDigest,omitempty"`
+	Platforms         []string       `json:"platforms,omitempty"`
+	Publisher         *ToolPublisher `json:"publisher,omitempty"`
+}
+
+// TargetVersion is the version the adapter must independently read back.
+// A packaging revision retains its own immutable release digest and version.
+func (t Tool) TargetVersion() string {
+	if t.Manifest.SoftwareVersion != "" {
+		return t.Manifest.SoftwareVersion
+	}
+	return t.Version
 }
 
 // ToolPublisher is an administrator-approved binding, supplied by the
@@ -276,6 +290,7 @@ func (r Release) Inspect() (Tool, error) {
 			return Tool{}, errors.New("configuration needs a schema and all three configuration operations")
 		}
 	}
+	var signedMaintenance bool
 	for action, op := range m.SystemActions {
 		a, ok := m.Action(action)
 		if !ok || a.Effect != "change" || PlatformTool(m.ID) {
@@ -297,8 +312,22 @@ func (r Release) Inspect() (Tool, error) {
 		case "native-maintenance":
 			// The implementation is a host-provisioned oneshot unit. The signed
 			// release contributes versioned input data, never the unit definition.
+		case SignedMaintenance:
+			signedMaintenance = true
 		default:
 			return Tool{}, fmt.Errorf("unsupported system operation %q", op)
+		}
+	}
+	if signedMaintenance != (m.MaintenanceProgram != "") || signedMaintenance != (len(r.MaintenanceProgram) != 0) ||
+		signedMaintenance && !SafePath(m.MaintenanceProgram) {
+		return Tool{}, errors.New("signed-maintenance requires a declared maintenanceProgram and its signed executable")
+	}
+	if m.SoftwareVersion != "" {
+		base, _, _ := strings.Cut(r.Version, "+")
+		label := strings.TrimPrefix(r.Version, "v")
+		v, err := semver.NewVersion(label)
+		if !signedMaintenance || base != m.SoftwareVersion || err != nil || v.Metadata() == "" || v.String() != label {
+			return Tool{}, errors.New("softwareVersion must match the signed maintenance release version before its SemVer build metadata")
 		}
 	}
 	if m.ConfigSchema != "" {
@@ -316,6 +345,9 @@ func (r Release) Inspect() (Tool, error) {
 		return Tool{}, err
 	}
 	tool := Tool{Manifest: m, Version: r.Version, Schema: r.Schema, Digest: Hash(b)}
+	if signedMaintenance {
+		tool.MaintenanceDigest = Hash(r.MaintenanceProgram)
+	}
 	if err := validateExecutorUnits(m.ID, r.ExecutorUnits); err != nil {
 		return Tool{}, err
 	}
@@ -349,27 +381,29 @@ func (b Bundle) Verify(key ed25519.PublicKey) (Tool, error) {
 }
 
 type Task struct {
-	ID                   string      `json:"taskId"`
-	Node                 string      `json:"node"`
-	Tool                 string      `json:"tool"`
-	Action               string      `json:"action"`
-	Bundle               string      `json:"bundle"`
-	Version              string      `json:"targetVersion"`
-	Params               Values      `json:"params,omitempty"`
-	Expected             Values      `json:"expected,omitempty"`
-	Values               Values      `json:"values,omitempty"`
-	SchemaVersion        int         `json:"configSchemaVersion,omitempty"`
-	Revision             int64       `json:"configRevision,omitempty"`
-	RequireTargetVersion bool        `json:"requireTargetVersion,omitempty"`
-	RequiresExecutor     bool        `json:"requiresExecutor,omitempty"`
-	RepositorySigned     bool        `json:"repositorySigned,omitempty"`
-	UpdateProxy          UpdateProxy `json:"updateProxy,omitempty"`
+	ID                      string      `json:"taskId"`
+	Node                    string      `json:"node"`
+	Tool                    string      `json:"tool"`
+	Action                  string      `json:"action"`
+	Bundle                  string      `json:"bundle"`
+	Version                 string      `json:"targetVersion"`
+	Params                  Values      `json:"params,omitempty"`
+	Expected                Values      `json:"expected,omitempty"`
+	Values                  Values      `json:"values,omitempty"`
+	SchemaVersion           int         `json:"configSchemaVersion,omitempty"`
+	Revision                int64       `json:"configRevision,omitempty"`
+	RequireTargetVersion    bool        `json:"requireTargetVersion,omitempty"`
+	RequiresExecutor        bool        `json:"requiresExecutor,omitempty"`
+	RepositorySigned        bool        `json:"repositorySigned,omitempty"`
+	SignedMaintenanceBundle bool        `json:"signedMaintenanceBundle,omitempty"`
+	UpdateProxy             UpdateProxy `json:"updateProxy,omitempty"`
 }
 type Inventory struct {
 	Presence          string   `json:"presence"`
 	Executor          bool     `json:"executor,omitempty"`
 	ExecutorVersion   string   `json:"executorVersion,omitempty"`
 	ExecutorManaged   bool     `json:"executorManaged,omitempty"`
+	SignedMaintenance bool     `json:"signedMaintenance,omitempty"`
 	WorkerInstance    string   `json:"workerInstance,omitempty"`
 	Platform          string   `json:"platform,omitempty"`
 	Installed         string   `json:"installedVersion,omitempty"`

@@ -52,7 +52,9 @@ type RolloutRequest struct {
 	Round  string `json:"round"`
 }
 
-const rolloutSelect = `SELECT r.id,r.bundle,b.tool,b.version,r.first_group,r.next_group,r.created
+const rolloutVersion = `COALESCE(json_extract(CAST(b.meta AS TEXT),'$.manifest.softwareVersion'), b.version)`
+
+const rolloutSelect = `SELECT r.id,r.bundle,b.tool,` + rolloutVersion + `,r.first_group,r.next_group,r.created
 	FROM rollouts r JOIN bundles b ON b.digest=r.bundle`
 
 func (r *RolloutInfo) scan(row interface{ Scan(...any) error }) error {
@@ -183,7 +185,7 @@ func initialRollout(tx *sql.Tx, request RolloutRequest, id string) (Rollout, err
 	if r.First == "" || r.Next == "" || r.First == r.Next {
 		return r, errors.New("请选择两个不同的分组")
 	}
-	if err := tx.QueryRow("SELECT tool,version FROM bundles WHERE digest=?", r.Bundle).Scan(&r.Tool, &r.Version); err != nil {
+	if err := tx.QueryRow("SELECT b.tool,"+rolloutVersion+" FROM bundles b WHERE b.digest=?", r.Bundle).Scan(&r.Tool, &r.Version); err != nil {
 		return r, err
 	}
 	platforms, err := agentPlatforms(tx, r.Tool, r.Bundle)

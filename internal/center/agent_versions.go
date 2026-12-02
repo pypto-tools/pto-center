@@ -16,19 +16,21 @@ var errTaskTarget = errors.New("目标主机不可用")
 
 type componentReport struct {
 	agentVersion, instance, executor, executorVersion string
-	managed                                           bool
+	managed, signedMaintenance                        bool
 }
 
 func readComponents(h http.Header) componentReport {
 	return componentReport{agentVersion: h.Get(p.AgentVersionHeader), instance: h.Get(p.WorkerInstanceHeader),
-		executor: h.Get(p.ExecutorHeader), executorVersion: h.Get(p.ExecutorVersionHeader), managed: h.Get(p.ExecutorManagedHeader) == "1"}
+		executor: h.Get(p.ExecutorHeader), executorVersion: h.Get(p.ExecutorVersionHeader), managed: h.Get(p.ExecutorManagedHeader) == "1",
+		signedMaintenance: h.Get(p.SignedMaintenanceHeader) == "1"}
 }
 
 func (r componentReport) apply(inv *p.Inventory) error {
-	if r.executorVersion != "" && (r.executor != "1" || !p.Version.MatchString(r.executorVersion)) || r.managed && r.executorVersion == "" {
+	if r.executorVersion != "" && (r.executor != "1" || !p.Version.MatchString(r.executorVersion)) || (r.managed || r.signedMaintenance) && r.executorVersion == "" {
 		return errors.New("invalid executor identity")
 	}
 	inv.Executor, inv.ExecutorVersion, inv.ExecutorManaged = r.executor == "1", r.executorVersion, r.managed
+	inv.SignedMaintenance = r.signedMaintenance
 	return nil
 }
 

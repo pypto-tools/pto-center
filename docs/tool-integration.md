@@ -29,7 +29,7 @@
 | `install` 首次安装 | 确认未安装后，按环境检查、安装、验证三个阶段安装指定版本。这个动作也供新机安装工作流使用。 |
 | `rollback` 回退 | 已安装且目标版本更低时，切换到管理员选定、已在 Center 登记的旧版本。 |
 
-三项写操作都使用任务中的 `targetVersion`，即管理员所选签名包的版本。适配器在更新和回退前按语义版本核对方向，方向相反时返回 `conflict`，目标版本已生效时返回 `skipped`。写入后 Agent 再次盘点，从同一入口实际运行 `--version`，核对 `installedVersion` 和 `runningVersion` 与目标一致。对这两个 CLI，后者表示新启动的命令所使用的版本。需要写系统目录时，为相应动作配置 `systemActions` 并单独授权。[安装阶段回执](#上报安装阶段) · [接入需要 root 的动作](#接入需要-root-的动作)
+三项写操作都使用任务中的 `targetVersion`，即所选签名包声明的软件版本。默认取发布版本，带打包修订的包可以用 `softwareVersion` 明确上游版本。适配器在更新和回退前按语义版本核对方向，方向相反时返回 `conflict`，目标版本已生效时返回 `skipped`。写入后 Agent 再次盘点，从同一入口实际运行 `--version`，核对 `installedVersion` 和 `runningVersion` 与目标一致。对这两个 CLI，后者表示新启动的命令所使用的版本。需要写系统目录时，为相应动作配置 `systemActions` 并单独授权。[安装阶段回执](#上报安装阶段) · [接入需要 root 的动作](#接入需要-root-的动作)
 
 ### 从 GitHub Actions 独立发版
 
@@ -97,12 +97,30 @@ Agent 在 `probe` 判定工具尚未安装时会跳过自定义动作。如果�
 | `start`、`stop`、`restart`、`reload` | 对 `activate` 或某个 `effect: "change"` 的自定义按钮声明操作。声明 `reload` 的程序应能处理 SIGHUP。 | 对本工具的受管单元执行相应操作。 |
 | `restart-native`、`reload-native` | 给已有服务声明激活或自定义动作，由主机管理员登记固定映射，例如 `{"caddy":"caddy.service"}`。 | 调用本机映射指定的现有 systemd 单元。[映射部署](running.md#启用节点-root-执行器) |
 | `native-maintenance` | 复杂的系统操作由主机管理员预置 root 管理的 `Type=oneshot` 模板 `pto-maint-<工具ID>-<动作ID>@.service`。 | 启动该模板以任务 ID 为名的实例。例如 `queue` 工具的 `custom.drain` 对应 `pto-maint-queue-custom.drain@.service`。 |
+| `signed-maintenance` | 在清单顶层填写 `maintenanceProgram`，值为仓库内可执行文件的相对路径。可用带解释器声明的自包含脚本、zipapp 或目标节点能运行的二进制。 | 执行器从 Center 复核任务和分组授权，独立验签，使用 root 在本次任务的私有目录内直接运行包中的程序。新节点只需接入支持此协议的 Agent 和执行器。 |
+
+#### 随发布包分发维护程序
+
+例如在清单中填写 `"maintenanceProgram": "dist/maintenance.pyz"` 和 `"systemActions": {"install": "signed-maintenance", "custom.refresh": "signed-maintenance"}`。在 `capabilities` 中声明 `install`，并在 `actions` 中为 `custom.refresh` 定义 `effect: "change"` 和参数 Schema。使用支持此协议的 `pto-center pack`，它会读取该文件，将完整字节与清单、普通适配器、可选 payload 一起签名。
+
+维护程序以零个参数启动。当前工作目录的 `task.json` 包含节点、工具、动作、目标软件版本、包摘要和经 Schema 核验的参数，`payload` 包含本次签名包的数据。按 `task.json` 中的动作选择处理函数。处理配置变更时应在写锁内核对预览基线。每个任务获得本机指定的更新代理。程序退出 0 表示该步骤完成，非零退出码记录为失败，中断或超时记录为结果待核对。输出进入执行器日志，Agent 随后独立读回结果。执行器按任务 ID 保存回执，重发同一任务会复用已记录的结果。
+
+在「工具与配置」选中发布版本，管理员通过两个入口控制节点上的执行权限。
+
+- **审核维护程序**。下载 Center 从已验签发布包中取出的可执行文件，对照页面的完整 SHA-256 审阅其内容，选择主机分组并保存。Center 按发布公钥、仓库、工具和维护程序的实际字节记录批准。同一工具的安装、更新、回退和自定义动作共用这份批准。软件发新版、更换软件包或回退到已批准的代码时，只要该组的批准还有效，就可以直接执行。维护程序内容变化时，为新摘要批准一次即可。
+- **设置 root 动作授权**。选中安装、更新等动作，为需要该动作的分组放行。授权绑定动作、操作类型和输入约定。执行时，目标主机至少有一个分组同时持有该动作授权和这份程序批准。按工具登记可让共用仓库密钥的工具各自拥有独立的批准范围。
+
+编写维护程序时，将会以 root 执行的维护逻辑放进受审阅的可执行文件。把 payload 作为数据读取，限定可用的来源、参数和写入位置，并校验下载制品。若从 payload 或网络读取脚本再交给解释器运行，脚本内容就超出了页面所示摘要的覆盖范围。对于 zipapp 等归档，固定文件顺序、时间戳及权限，可让相同程序重复构建出相同字节。
+
+要撤销批准，在同一个版本的「审核维护程序」中取消对应分组并保存。Center 在预览、发布、派发及执行器取任务时核对权限。执行器独立验签，并在开始系统操作前再次核对程序摘要。已开始执行的动作按原任务上报结果。工作流和分批发布也使用这些检查。
+
+同一上游版本迁移打包方式时，可用 `v1.2.3+pto.1` 作为新的不可变发布版本，在清单顶层填写 `"softwareVersion": "v1.2.3"`。Center 按包摘要固定工作流，Agent 按 `v1.2.3` 验收安装和运行版本。这个可选字段只适用于带签名维护程序的包，必须与发布版本去掉 SemVer 构建元数据后的版本一致。
 
 执行器在切换程序前核对现有配置。受管单元启动后需在两秒观察期内保持活动，之后 Agent 再用工具自己的 `probe` 验收。节点保留当前版本、上一个可回退版本以及待核对任务涉及的版本。更早的版本可从 Center 的签名包重新部署。
 
 原生维护单元可以从 `/var/lib/pto-executor/requests/%i/` 读取只读的 `task.json` 和已验签的 `payload`。其中 `%i` 是 systemd 实例的任务 ID。由本机预置实现处理输入、校验原生配置并实施操作。处理 `apply-config` 时在写锁内核对 `expected` 和任务指定的目标版本。成功后执行器清理这些输入，结果无法确认时保留现场。
 
-如果管理员设置了节点更新代理，普通适配器和相应的 `pto-maint-…@.service` 实例都能读取 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`。调用下载程序时保留这些环境变量，或使用能读取它们的 HTTP 客户端。执行器为每个任务单独生成只读的 `update-proxy.env`，由配套 systemd 配置载入。工作流模板和工具配置无需重复填写地址。[设置节点代理](running.md#为每台主机设置更新代理)
+如果管理员设置了节点更新代理，普通适配器、签名维护程序和原生维护单元都能读取 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`。调用下载程序时保留这些环境变量，或使用能读取它们的 HTTP 客户端。执行器直接为签名维护程序设置环境变量，原生维护单元由 systemd 载入任务专用的只读 `update-proxy.env`。工作流模板和工具配置无需重复填写地址。[设置节点代理](running.md#为每台主机设置更新代理)
 
 对这些动作，适配器先以普通账号检查运行条件，通过后返回 `succeeded` 交给执行器。受管 `install` 的适配器只上报 `preflight`，Agent 在调用执行器时记录 `install`，随后在 `verify` 调用 `probe` 核对已安装版本和实际运行版本。示例从当前服务进程写出的启动记录核对 systemd 的 InvocationID，`read-config` 读回托管字段。[示例适配器](../examples/managed-service/adapter.py) · [示例服务程序](../examples/managed-service/service)
 

@@ -4,14 +4,15 @@
 // its cards, never the management edges or the underlying host selection.
 function versionCard(node, release) {
   const o = observation(node.name, release.manifest.id);
-  const facts = [['目标版本', release.version]];
+  const target = targetVersion(release);
+  const facts = [['目标版本', target]];
   if (o?.seen) facts.push(['最近盘点', dateText(o.seen)]);
   if (!node.enrolled || !o || o.presence !== 'present') {
     const text = !node.enrolled ? '未接入' : !o ? '尚无盘点' : o.presence === 'absent' ? '未安装' : '安装状态未知';
     return {text, facts, tone: 'neutral'};
   }
   const installed = o.installedVersion || '未知', running = o.runningVersion || '未知';
-  const active = o.installedVersion === release.version && o.runningVersion === release.version;
+  const active = o.installedVersion === target && o.runningVersion === target;
   const text = active ? '已运行 ' + running : '已装 ' + installed + ' · 运行 ' + running;
   facts.push(['已安装', installed], ['正在运行', running]);
   if (o.writtenRevision) facts.push(['配置写入修订', String(o.writtenRevision)], ['配置生效修订', String(o.effectiveRevision || '未知')]);
@@ -77,10 +78,11 @@ function createFleetViews(redraw) {
     if (versions) {
       selectToolReleases(releases, next.tools, releases.value, category.value);
       release = next.tools.find(t => t.digest === releases.value);
+      const target = release && targetVersion(release);
       releases.disabled = !release;
       const confirmed = release && next.nodes.filter(n => {
         const o = observation(n.name, release.manifest.id);
-        return n.enrolled && o?.presence === 'present' && o.installedVersion === release.version && o.runningVersion === release.version;
+        return n.enrolled && o?.presence === 'present' && o.installedVersion === target && o.runningVersion === target;
       }).length;
       summary.textContent = release ? '最近盘点有 ' + confirmed + ' 台已运行目标版本' :
           '尚无已注册的' + (categoryNames[category.value] || '') + '发布包';
@@ -126,7 +128,7 @@ function createFleetViews(redraw) {
 
   function nodeCard(node, core) {
     if (view.value === 'versions' && release) {
-      return core ? {text: '目标版本 ' + release.version, facts: [['工具', release.manifest.id],
+      return core ? {text: '目标版本 ' + targetVersion(release), facts: [['工具', release.manifest.id],
         ['来源', categoryNames[toolCategory(release.manifest.source?.repository)]]], tone: 'neutral'} : versionCard(node, release);
     }
     if (view.value !== 'rollouts' || !round) return null;

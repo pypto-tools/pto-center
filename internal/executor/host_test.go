@@ -12,10 +12,83 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
+
+func TestSignedMaintenanceFailureReceipt(t *testing.T) {
+	journal := t.TempDir()
+	for _, tc := range []struct{ script, status, summary string }{
+		{"exit 23", "failed", "exit status 23"},
+		{"exec /bin/sleep 60", "unknown", "中断"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		task := p.Task{ID: p.Hash([]byte(tc.script)), Action: "custom.refresh"}
+		release := p.Release{MaintenanceProgram: []byte("#!/bin/sh\n" + tc.script + "\n")}
+		result := signedMaintenance(ctx, journal, task, release)
+		cancel()
+		if result.Status != tc.status || !strings.Contains(result.Summary, tc.summary) {
+			t.Fatalf("%s: %+v", tc.script, result)
+		}
+		if _, err := os.Stat(filepath.Join(journal, "requests", task.ID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("private task directory survived termination", err)
+		}
+	}
+}
+
+func TestSignedMaintenanceWithRelativeJournal(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := filepath.Rel(cwd, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := p.Task{ID: p.Hash([]byte("relative journal")), Action: "install"}
+	script := "#!/bin/sh\n" + `test "$HOME" = "$(pwd)" && test "$0" = "$HOME/maintenance" && test -r "$HOME/task.json"`
+	result := signedMaintenance(context.Background(), journal, task, p.Release{MaintenanceProgram: []byte(script)})
+	if result.Status != "succeeded" {
+		t.Fatalf("relative journal %q: %+v", journal, result)
+	}
+}
+
+func TestSignedMaintenanceRetriesBusyExecutableBeforeStart(t *testing.T) {
+	dir := t.TempDir()
+	program := filepath.Join(dir, "maintenance")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho started >> executions\nexit 26\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := os.OpenFile(program, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	if _, err = startMaintenanceProgram(context.Background(), program, ""); !errors.Is(err, syscall.ETXTBSY) {
+		t.Fatalf("permanently busy executable: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err = startMaintenanceProgram(ctx, program, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancellation during retry: %v", err)
+	}
+
+	time.AfterFunc(40*time.Millisecond, func() { hold.Close() })
+	cmd, err := startMaintenanceProgram(context.Background(), program, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err = cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 26 {
+		t.Fatalf("maintenance exit status: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "executions")); err != nil || string(data) != "started\n" {
+		t.Fatalf("maintenance executions: %q, %v", data, err)
+	}
+}
 
 func TestManagedDeploymentRecovery(t *testing.T) {
 	ctx := context.Background()

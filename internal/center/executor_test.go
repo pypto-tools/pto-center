@@ -1,6 +1,7 @@
 package center
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
@@ -40,6 +41,7 @@ func TestExecutorCapabilityRefreshWithoutReconnecting(t *testing.T) {
 		report := componentReport{agentVersion: tc.version, executor: tc.header, instance: tc.instance}
 		if tc.header == "1" {
 			report.executorVersion, report.managed = "v5", true
+			report.signedMaintenance = true
 		}
 		if err = s.saveHostStatus("node", key, p.HostStatus{}, report); err != nil {
 			t.Fatal(err)
@@ -49,7 +51,7 @@ func TestExecutorCapabilityRefreshWithoutReconnecting(t *testing.T) {
 			t.Fatal(err)
 		}
 		var current p.Inventory
-		if json.Unmarshal(raw, &current) != nil || current.Executor != tc.want || current.Running != "v2" {
+		if json.Unmarshal(raw, &current) != nil || current.Executor != tc.want || current.SignedMaintenance != tc.want || current.Running != "v2" {
 			t.Fatalf("%+v: %s", tc, raw)
 		}
 		var running string
@@ -76,6 +78,12 @@ func TestExecutorGrantFollowsTheSignedActionContract(t *testing.T) {
 	if scope() == original {
 		t.Fatal("different operation retained authorization")
 	}
+	tool.Manifest.SystemActions["custom.drain"] = "native-maintenance"
+	legacy := scope()
+	tool.Manifest.SystemActions["custom.drain"] = p.SignedMaintenance
+	if scope() == legacy {
+		t.Fatal("a host unit grant authorized repository-provided root code")
+	}
 	tool.Manifest.SystemActions["custom.drain"] = "restart-native"
 	tool.Manifest.Actions[0].Input = p.ClosedInput()
 	if scope() != original {
@@ -94,6 +102,72 @@ func TestExecutorGrantFollowsTheSignedActionContract(t *testing.T) {
 	tool.Schema["title"] = "new settings"
 	if config == store.grantScope(tool, "apply-config") {
 		t.Fatal("native configuration retained authorization after schema change")
+	}
+}
+
+func TestSignedMaintenanceApprovalScope(t *testing.T) {
+	store := Store{key: []byte("platform-key")}
+	tool := p.Tool{Manifest: p.Manifest{ID: "sample", Source: p.Source{Repository: "org/tools"}, MaintenanceProgram: "handler"},
+		MaintenanceDigest: p.Hash([]byte("program")), Publisher: &p.ToolPublisher{PublicKey: []byte("shared-publisher")}}
+	initial := store.maintenanceScope(tool)
+	tool.Version, tool.Digest, tool.Manifest.MaintenanceProgram = "v2", "new-bundle", "renamed-handler"
+	if initial == "" || store.maintenanceScope(tool) != initial {
+		t.Fatal("repackaging identical executable bytes lost the review")
+	}
+	for _, change := range []func(*p.Tool){
+		func(t *p.Tool) { t.Manifest.ID = "different-tool" },
+		func(t *p.Tool) { t.Manifest.Source.Repository = "other/repository" },
+		func(t *p.Tool) { t.Publisher = &p.ToolPublisher{PublicKey: []byte("other-key")} },
+		func(t *p.Tool) { t.MaintenanceDigest = p.Hash([]byte("different-code")) },
+	} {
+		other := tool
+		change(&other)
+		if store.maintenanceScope(other) == initial {
+			t.Fatal("review crossed tool, repository, signer or executable identity")
+		}
+	}
+}
+
+func TestSignedMaintenanceProbeOnOlderAgents(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, node := range []string{"older", "upgraded"} {
+		if _, err := s.Invite(node); err != nil {
+			t.Fatal(err)
+		}
+		tool := p.Tool{Version: "v1.0.0", Manifest: p.Manifest{ID: "cli", MaintenanceProgram: "maintenance"}}
+		signed := newTask(node, tool, "probe")
+		tool.Manifest.MaintenanceProgram = ""
+		plain := newTask(node, tool, "probe")
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, task := range []p.Task{signed, plain} {
+			if err := enqueue(tx, task, "inventory"); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.nextForAgent(context.Background(), node, dispatchPeer{signedBundles: node == "upgraded"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if node == "older" {
+			var state, summary string
+			err := s.db.QueryRow("SELECT state,json_extract(result,'$.summary') FROM tasks WHERE id=?", signed.ID).Scan(&state, &summary)
+			if err != nil || state != "failed" || !strings.Contains(summary, "升级 Agent") || got.ID != plain.ID {
+				t.Fatalf("old Agent: %s, %s, %s, %v", got.ID, state, summary, err)
+			}
+		} else if got.ID != signed.ID || got.RequiresExecutor {
+			t.Fatalf("upgraded Agent should handle its own read-only probe: %+v", got)
+		}
 	}
 }
 

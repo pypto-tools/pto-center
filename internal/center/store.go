@@ -317,6 +317,14 @@ func registerBundle(tx *sql.Tx, raw []byte, tool p.Tool) error {
 		if !samePublisher(prior.Publisher, tool.Publisher) {
 			return errors.New("该版本已使用另一把密钥注册，请发布新版本")
 		}
+		if prior.MaintenanceDigest == "" && tool.MaintenanceDigest != "" {
+			meta, err := json.Marshal(tool)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec("UPDATE bundles SET meta=? WHERE digest=?", meta, id)
+			return err
+		}
 		return nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -429,6 +437,7 @@ func versionOrder(tools []p.Tool, inventory []Observation) map[string]int {
 	labels := map[string]bool{}
 	for _, tool := range tools {
 		labels[tool.Version] = true
+		labels[tool.TargetVersion()] = true
 	}
 	for _, o := range inventory {
 		labels[o.Installed] = true
@@ -578,9 +587,10 @@ type Plan struct {
 
 func newTask(node string, tool p.Tool, action string) p.Task {
 	requiresExecutor := tool.Manifest.SystemActions[action] != "" || tool.Manifest.ID == p.ExecutorTool && (action == "update" || action == "rollback")
-	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.Version,
+	return p.Task{ID: Token(), Node: node, Tool: tool.Manifest.ID, Bundle: tool.Digest, Version: tool.TargetVersion(),
 		Action: action, SchemaVersion: tool.Manifest.ConfigSchemaVersion, RepositorySigned: tool.Publisher != nil,
-		RequiresExecutor: requiresExecutor, RequireTargetVersion: action == "apply-config" && requiresExecutor}
+		SignedMaintenanceBundle: tool.Manifest.MaintenanceProgram != "",
+		RequiresExecutor:        requiresExecutor, RequireTargetVersion: action == "apply-config" && requiresExecutor}
 }
 func registeredTool(tx *sql.Tx, digest string) (p.Tool, error) {
 	var raw []byte
@@ -914,13 +924,13 @@ const nodeRegistration = `SELECT COALESCE(r.registration,0)+1 FROM nodes n
 	LEFT JOIN node_removals r ON r.node=n.name WHERE n.name=? AND n.credential=?`
 
 type dispatchPeer struct {
-	registration                       int64
-	credentialHash                     string
-	publishers, proxy, executorUpdates bool
+	registration                                      int64
+	credentialHash                                    string
+	publishers, proxy, executorUpdates, signedBundles bool
 }
 
 func (s *Store) next(ctx context.Context, node string) (p.Task, error) {
-	return s.nextForAgent(ctx, node, dispatchPeer{publishers: true, proxy: true, executorUpdates: true})
+	return s.nextForAgent(ctx, node, dispatchPeer{publishers: true, proxy: true, executorUpdates: true, signedBundles: true})
 }
 
 func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer) (p.Task, error) {
@@ -980,7 +990,9 @@ func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer
 		// An in-flight executor can be briefly absent, or already running
 		// the requested version. Let its independent updater replay the receipt.
 		var targetErr error
-		if t.Tool == p.ExecutorTool && !peer.executorUpdates {
+		if t.SignedMaintenanceBundle && !peer.signedBundles {
+			targetErr = fmt.Errorf("%w：请先升级 Agent，再派发包含签名维护程序的发布包", errTaskTarget)
+		} else if t.Tool == p.ExecutorTool && !peer.executorUpdates {
 			targetErr = fmt.Errorf("%w：此 Agent 不支持执行器升级", errTaskTarget)
 		} else if !(t.Tool == p.ExecutorTool && state == "dispatched") {
 			targetErr = checkTaskTarget(tx, t)
