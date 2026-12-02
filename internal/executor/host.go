@@ -107,13 +107,11 @@ func signedMaintenance(ctx context.Context, journal string, t p.Task, release p.
 	if err = f.Create(program, release.MaintenanceProgram, 0500); err != nil {
 		return failure("failed", err)
 	}
-	cmd := exec.CommandContext(ctx, program)
-	cmd.Dir = dir
-	cmd.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=" + dir}, t.UpdateProxy.Environment()...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	if err = cmd.Run(); err != nil {
+	cmd, err := startMaintenanceProgram(ctx, program, t.UpdateProxy)
+	if err != nil {
+		return failure("failed", fmt.Errorf("签名维护程序启动失败：%w", err))
+	}
+	if err = cmd.Wait(); err != nil {
 		var exit *exec.ExitError
 		if ctx.Err() != nil || errors.As(err, &exit) && exit.ExitCode() < 0 {
 			return failure("unknown", fmt.Errorf("签名维护程序中断，请核对本机状态：%w", err))
@@ -121,6 +119,36 @@ func signedMaintenance(ctx context.Context, journal string, t p.Task, release p.
 		return failure("failed", fmt.Errorf("签名维护程序执行失败：%w", err))
 	}
 	return p.Result{Status: "succeeded", Summary: "签名维护程序已完成 " + t.Action}
+}
+
+func startMaintenanceProgram(ctx context.Context, program string, proxy p.UpdateProxy) (*exec.Cmd, error) {
+	program, err := filepath.Abs(program)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(program)
+	for attempt := 0; ; attempt++ {
+		cmd := exec.CommandContext(ctx, program)
+		cmd.Dir = dir
+		cmd.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=" + dir}, proxy.Environment()...)
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		err := cmd.Start()
+		if err == nil {
+			return cmd, nil
+		}
+		// A concurrently forked child can briefly retain a writable descriptor.
+		// ETXTBSY from Start means the program has never executed.
+		if !errors.Is(err, syscall.ETXTBSY) || attempt >= 5 {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(1<<attempt) * 10 * time.Millisecond):
+		}
+	}
 }
 
 // The install paths have trusted parents. All subdirectories are created and
