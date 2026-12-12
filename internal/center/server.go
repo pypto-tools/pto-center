@@ -483,6 +483,24 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			}
 			respond(w, 200, plan)
+		case "/api/cancel-wait":
+			if !admin {
+				http.Error(w, "administrator required", http.StatusForbidden)
+				return
+			}
+			var in struct {
+				ID string `json:"taskId"`
+			}
+			if err := decode(w, r, &in, 1024); err != nil {
+				problem(w, 400, err)
+				return
+			}
+			if err := s.Store.cancelWait(in.ID); err != nil {
+				problem(w, 409, err)
+				return
+			}
+			s.wake()
+			respond(w, 200, map[string]string{"state": "cancelled"})
 		case "/api/publish":
 			var in struct {
 				ID string `json:"id"`
@@ -762,7 +780,8 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	}
 	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	dispatch := dispatchPeer{credentialHash: p.Hash([]byte(key)), publishers: r.Header.Get(p.ToolPublisherHeader) == "1",
-		proxy: r.Header.Get(p.UpdateProxyHeader) == "1", executorUpdates: r.Header.Get(p.ExecutorUpdatesHeader) == "1",
+		idleWait: r.Header.Get(p.IdleWaitHeader) == "1",
+		proxy:    r.Header.Get(p.UpdateProxyHeader) == "1", executorUpdates: r.Header.Get(p.ExecutorUpdatesHeader) == "1",
 		signedBundles: r.Header.Get(p.SignedMaintenanceHeader) == "0" || r.Header.Get(p.SignedMaintenanceHeader) == "1"}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -800,7 +819,7 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 		close(peer.done)
 	}()
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second}
-	ws, err := upgrader.Upgrade(w, r, http.Header{p.HostStatusHeader: {"1"}})
+	ws, err := upgrader.Upgrade(w, r, http.Header{p.HostStatusHeader: {"1"}, p.IdleWaitHeader: {"1"}})
 	if err != nil {
 		return
 	}

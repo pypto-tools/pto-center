@@ -18,6 +18,66 @@
 
 注册成功后，新版本出现在工具目录。管理员在网页上选定版本和目标机器并下发任务，或运行固定了该版本的工作流。Agent 优先使用本机已验证的包，缺包时通过 NetBird 按摘要从 Center 取包并验签，再调用适配器。验收时核对已安装版本和实际运行版本。首批试点计划用 `pto-system-doctor` 验证安装、升级和回退，`npu-taskqueue` 接入升级时要保留原生的更新预约和队列空闲检查。[试点范围与进度](running.md#试点验证)
 
+### 所有节点的系统级工具由 Center 统一维护
+
+这条规则适用于每台已接入服务器上明确交给 Center 管理的系统级工具。管理员通过 Center 决定安装、更新和回退的版本，Agent 和执行器依据该节点获准的签名任务实施变更。登记发布包会触发只读盘点；发现机器已有某个版本，仅证明程序存在。个人目录中的安装按用户自己的方式维护。
+
+接管已有安装时，先核对系统命令的实际入口、当前版本、文件所属的软件包，以及哪些进程、软件包和部署任务依赖它。为该工具准备可恢复的原版本与配置，验证目标签名包、执行器授权和维护窗口。若原来源还会从系统软件仓库、工具自身的更新器或主机初始化脚本安装或升级同一工具，应取消其中针对该工具的维护安排，保留其他软件的正常更新。适配器也可以由 Center 调用系统包管理器完成安装；这时独立的自动更新仍须对该工具作单项排除。
+
+接管完成的验收依据是机器级入口指向约定的安装、Agent 读回目标版本并上报相应的维护动作、旧来源已退出该工具的版本管理。后续节点新装、重建或发现另一套系统级安装时，同样核对这些条件。当前外部 CLI 的非受管安装可返回 `present` 和 `["probe"]`；只有盘点能力的主机应按其具体安装来源安排迁移。若移除原软件包会破坏其他包的依赖，应先解决依赖或适配原包管理方式。
+
+### 可选的接管动作与等待空闲
+
+沿用签名清单的自定义动作接口。工具按自身来源选择接管策略，Center 从清单生成按钮。原有工具可以保持原来的四个动作。[控制台操作](running.md#接管已有的系统级工具)
+
+```json
+{
+  "actions": [
+    {"id": "custom.adopt-check", "title": "接管检查", "effect": "read", "supportsBatch": true},
+    {"id": "custom.adopt", "title": "接管并迁移", "effect": "change", "supportsBatch": true}
+  ],
+  "maintenanceProgram": "maintenance.pyz",
+  "systemActions": {"custom.adopt": "signed-maintenance"}
+}
+```
+
+把这段合并到工具的 `pto-tool.json`，保留原有系统动作。`custom.adopt-check` 只读。`custom.adopt` 依赖签名维护程序和独立的动作授权。只有这对动作和上述效果、执行方式同时存在时，Center 才会为接管任务绑定原安装。下面是迁移前 `probe` 返回的 `data` 示例。
+
+```json
+{
+  "presence": "present",
+  "installedVersion": "v3.3.1",
+  "runningVersion": "v3.3.1",
+  "capabilities": ["probe", "custom.adopt-check", "custom.adopt"],
+  "management": {
+    "state": "migrate",
+    "provider": "RPM",
+    "entry": "/usr/bin/tmux",
+    "identity": "tmux-3.3a-2.oe2303.aarch64",
+    "impact": "移除原 RPM 并切换入口，请先检查依赖原路径的脚本。",
+    "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "destination": "/usr/local/bin/tmux"
+  },
+  "idleBlockers": {"custom.adopt": "tmux 仍有 2 个服务端、1 个客户端"}
+}
+```
+
+| `management.state` | 工具的承诺 |
+| --- | --- |
+| `adopt` | 原地接管，保留入口、包身份、摘要、已安装版本和实际运行版本。可将按钮标题设为「原地接管」。 |
+| `migrate` | 先验证恢复路径和候选程序，再切换到预览入口及相同或更高的软件版本。 |
+| `managed` | 已受管，继续按实际能力报告更新、回退等动作，去掉接管变更动作。`impact` 可说明更换版本可能造成的中断。 |
+| `blocked` | 在 `reason` 说明冲突或缺少的条件，去掉无法安全执行的变更能力。 |
+
+接管要求 `presence=present`、非空的安装版本、`provider`、`entry`、`identity` 和 `custom.adopt` 能力。已有摘要时也报告 `digest`。Center 将稳定字段和 `version=installedVersion` 保存到任务的 `adoption`，省略 `reason` 和临时进程数。适配器和维护程序都应重新核对这个对象，尤其要在下载结束、准备写入时再检查一次。完成后重新盘点，读回 `managed`、预期入口和安装、运行版本。无法核实的成功回执会标记为「待核对」。
+
+仅将暂时占用写入 `idleBlockers`，键为受影响的动作 ID，值为不含用户隐私的说明。保留这些动作的可选能力。Agent 在启动写操作前发现占用便报告 `waiting-idle`。支持 `update`、`rollback`、`activate` 和变更类自定义动作，首次安装、配置写入和平台升级不参与等待。使用签名维护程序时，若预检后又出现占用，有两种安全退出方式。
+
+- 低权限适配器在调用执行器前输出 `{"status":"waiting-idle","summary":"仍有活动会话"}` 并正常退出。
+- 签名维护程序在任务私有目录创建 `result.json`，内容同上，退出码为 `75`。必须确保尚未开始修改工具。若已进入写入阶段，恢复并报告 `failed`，恢复结果不确定时报告 `unknown`。非零退出也可用该文件报告 `conflict`。不能依靠退出码单独请求重试。
+
+Center 记录等待原因和下次复查时间 `retryAt`（Unix 秒）。复查沿用同一任务并重新核实授权。只有明确的写入前等待回执允许重试。重复的成功、失败和结果未知回执沿用原结果。中断后没有完成回执的变更不会自动重做。
+
 ### 外部 CLI 的初始动作
 
 外部工具仓库为 Codex CLI（`codex-cli`）和 Claude Code（`claude-code`）分别提供四个标准动作，在各自的 `pto-tool.json` 中声明 `"capabilities": ["probe", "update", "install", "rollback"]`。[外部工具与节点接入说明](https://github.com/pypto-tools/pto-external-tools)

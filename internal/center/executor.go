@@ -98,6 +98,9 @@ func (scopes executorScopes) check(tx *sql.Tx, t p.Task) error {
 	if scopes.operation == p.SignedMaintenance && !agent.SignedMaintenance {
 		return executorDenied(t.Node + " 需要升级 Agent 和执行器以支持签名维护程序")
 	}
+	if t.Adoption != nil && !agent.AdoptionReady {
+		return executorDenied(t.Node + " 需要升级 Agent 和执行器以支持接管与等待空闲")
+	}
 	var actionAllowed, programAllowed bool
 	err = tx.QueryRow(`SELECT count(*)>0, count(review.scope)>0 FROM executor_grants g JOIN nodes n ON n.name=?
 		LEFT JOIN executor_grants review ON review.scope=? AND review.group_name=g.group_name

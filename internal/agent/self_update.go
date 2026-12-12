@@ -31,7 +31,9 @@ func (a Agent) selfInventory() p.Inventory {
 	if st, err := os.Stat(a.ExecutorSocket); err == nil {
 		inv.Executor = st.Mode()&os.ModeSocket != 0
 		if inv.Executor {
-			inv.ExecutorVersion, inv.SignedMaintenance, _ = executorclient.Ready(context.Background(), a.ExecutorSocket)
+			info, _ := executorclient.Ready(context.Background(), a.ExecutorSocket)
+			inv.ExecutorVersion, inv.SignedMaintenance = info.Version, info.SignedMaintenance
+			inv.AdoptionReady = info.SignedMaintenance && info.IdleWait
 			if updater, err := os.Stat(a.UpdaterSocket); err == nil {
 				inv.ExecutorManaged = inv.ExecutorVersion != "" && updater.Mode()&os.ModeSocket != 0
 			}

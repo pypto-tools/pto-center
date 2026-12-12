@@ -195,6 +195,7 @@ function createFleetViews(redraw) {
       m.node, stageName(r, m), selected.has(m.node) ? '本次发布' : memberLabel(m)
     ]));
     scroll.className = 'scroll'; scroll.append(tbl); root.append(scroll);
+    showMaintenanceImpact(root, plan.tasks);
     const send = button('确认发布' + step + '（' + selected.size + ' 台）', async () => {
       send.disabled = true;
       try {

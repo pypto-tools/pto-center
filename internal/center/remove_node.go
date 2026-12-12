@@ -80,11 +80,11 @@ func (s *Store) removeNode(name string, registration int64) error {
 	}
 	// Keep the original task records and phase evidence. A dispatched task
 	// may already be running on the machine when the credential is retired.
-	if _, err = tx.Exec(`UPDATE tasks SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'unknown' END,
+	if _, err = tx.Exec(`UPDATE tasks SET state=CASE state WHEN 'dispatched' THEN 'unknown' ELSE 'cancelled' END,
 		result=json_set(COALESCE(CAST(result AS TEXT),'{}'),
-			'$.status',CASE state WHEN 'queued' THEN 'cancelled' ELSE 'unknown' END,
-			'$.summary',CASE state WHEN 'queued' THEN '节点已删除，任务已取消' ELSE '节点已删除，已派发任务的结果待核对' END)
-		WHERE node=? AND state IN ('queued','dispatched')`, name); err != nil {
+			'$.status',CASE state WHEN 'dispatched' THEN 'unknown' ELSE 'cancelled' END,
+			'$.summary',CASE state WHEN 'dispatched' THEN '节点已删除，已派发任务的结果待核对' ELSE '节点已删除，任务已取消' END)
+		WHERE node=? AND state IN ('queued','dispatched','waiting-idle')`, name); err != nil {
 		return err
 	}
 	// Stage-one previews also reserve members of the next stage, including

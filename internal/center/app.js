@@ -59,6 +59,7 @@ const labels = {
 };
 const statuses = {
   queued: '等待派发',
+  'waiting-idle': '等待空闲',
   dispatched: '等待回执',
   succeeded: '成功',
   failed: '失败',
@@ -75,6 +76,14 @@ const presence = {
   absent: '未安装',
   unknown: '无法判定'
 };
+const managementStates = {managed: '已受管', adopt: '可原地接管', migrate: '需要迁移', blocked: '接管受阻'};
+function managementText(o) {
+  const m = o?.management;
+  return m ? [managementStates[m.state], m.provider, m.entry].filter(Boolean).join(' · ') : '';
+}
+function busyReason(o) {
+  return Object.values(o?.idleBlockers || {}).find(Boolean);
+}
 let state, tool, action, chosen = new Map(), fields = [];
 const inventoryByNode = new Map();
 const toolRepositories = new Map();
@@ -150,7 +159,7 @@ function connectionBadge(n) {
 }
 const taskTones = {
   succeeded: 'ok', dispatched: 'active', progress: 'active', queued: 'wait',
-  'pending-activation': 'wait', failed: 'error', conflict: 'error', unknown: 'wait'
+  'pending-activation': 'wait', 'waiting-idle': 'wait', failed: 'error', conflict: 'error', unknown: 'wait'
 };
 function taskBadge(t) {
   const code = t.state === 'dispatched' && t.result?.status === 'progress' ? 'progress' : t.state;
@@ -438,7 +447,9 @@ function renderHostInventory() {
     const o = reports?.get(id);
     const kind = installedCategory(id, o?.installedVersion);
     const status = o ? presence[o.presence] || '无法判定' : node.enrolled ? '等待盘点' : '未接入';
-    groups[kind].push([id, categoryNames[kind], status, o?.installedVersion || '—',
+    const installation = o?.management ?
+        stack(managementText(o), [o.management.reason || o.management.identity, busyReason(o)].filter(Boolean).join(' · ')) : status;
+    groups[kind].push([id, categoryNames[kind], installation, o?.installedVersion || '—',
       o?.runningVersion || '—', o?.seen ? dateText(o.seen) : '—']);
   }
   table(tbl, ['工具', '来源', '安装状态', '已安装版本', '运行版本', '最近盘点'], Object.values(groups).flat());
@@ -479,11 +490,38 @@ function drawHistory(tasks) {
     details.append(make('summary', t.result?.summary || '查看详情'));
     if (t.action === 'install') details.append(installPhaseList(t.result?.phases, ['queued', 'dispatched'].includes(t.state)));
     details.append(make('pre', JSON.stringify(t, null, 2)));
-    return [stack(t.node + (t.removedNode ? '（已删除）' : ''), t.tool), actionTitle(t), taskBadge(t), details,
+    let status = taskBadge(t);
+    if (t.state === 'waiting-idle') {
+      const retry = t.result?.retryAt;
+      status = stack(status, retry ? '预计复查 ' + dateText(retry) : '');
+      if (state.role === 'admin') {
+        const cancel = button('取消等待', () => cancelWait(t));
+        cancel.className = 'cancel-wait';
+        status.append(cancel);
+      }
+    }
+    return [stack(t.node + (t.removedNode ? '（已删除）' : ''), t.tool), actionTitle(t), status, details,
             stack(t.actor, dateText(t.created))];
   }));
   el('history-count').textContent = '本页 ' + tasks.length + ' 条';
   el('history-empty').hidden = tasks.length > 0;
+}
+function cancelWait(t) {
+  const root = modal('取消等待');
+  root.append(make('p', t.node + ' · ' + t.tool + ' · ' + actionTitle(t)));
+  const confirm = button('确认取消等待', async () => {
+    confirm.disabled = true;
+    try {
+      await api('cancel-wait', {taskId: t.taskId});
+      await finishDialog(confirm);
+    } finally {
+      confirm.disabled = false;
+    }
+  });
+  const footer = make('div');
+  footer.className = 'dialog-actions';
+  footer.append(button('继续等待', () => el('dialog').close()), confirm);
+  root.append(footer);
 }
 async function refresh() {
   const request = ++refreshRequest;
@@ -625,6 +663,10 @@ function targetHint(n, id = action?.id) {
   if (tool.manifest.systemActions?.[id] && !observation(n.name, 'pto-agent')?.executor) return '尚未上报 root 执行器';
   if (tool.manifest.systemActions?.[id] === 'signed-maintenance' && !observation(n.name, 'pto-agent')?.signedMaintenance)
     return '请先升级 Agent 和执行器以支持签名维护程序';
+  if (id === 'custom.adopt' && tool.manifest.systemActions?.[id] === 'signed-maintenance' &&
+      tool.manifest.actions?.some(a => a.id === 'custom.adopt-check' && a.effect === 'read') &&
+      !observation(n.name, 'pto-agent')?.adoptionReady)
+    return '请先升级 Agent 和执行器以支持接管与等待空闲';
   const o = observation(n.name, tool.manifest.id);
   if (tool.manifest.id === 'pto-agent' || tool.manifest.id === 'pto-executor') {
     const component = tool.manifest.id === 'pto-executor' ? '执行器' : 'Agent';
@@ -635,10 +677,19 @@ function targetHint(n, id = action?.id) {
     }
   }
   if (!id || id === 'probe') return '';
+  if (id === 'custom.adopt-check' && tool.manifest.actions?.some(a => a.id === id && a.effect === 'read')) return '';
   if (!o) return '等待盘点';
-  if (id === 'install') return o.presence === 'absent' ? '' : presence[o.presence] || '无法判定';
+  if (id === 'install' && o.presence !== 'absent') return presence[o.presence] || '无法判定';
+  if (id === 'install') return o.capabilities && !o.capabilities.includes(id) ? o.management?.reason || '不支持此操作' : '';
   if (o.presence !== 'present') return presence[o.presence] || '无法判定';
-  if (o.capabilities && !o.capabilities.includes(id)) return '不支持此操作';
+  if (o.capabilities && !o.capabilities.includes(id)) {
+    if (o.management?.reason) return o.management.reason;
+    if (o.capabilities.includes('custom.adopt')) return '请先接管已有安装';
+    if (id === 'custom.adopt' && o.management?.state === 'managed') return '已受管';
+    return '不支持此操作';
+  }
+  if (id === 'custom.adopt' && o.management?.state === 'migrate' && o.installedVersion !== targetVersion(tool) &&
+      versionActionHint(o.installedVersion, targetVersion(tool), 'update')) return '接管迁移只能选择相同或更高版本';
   return versionActionHint(o.installedVersion, targetVersion(tool), id);
 }
 function versionActionHint(installed, targetVersion, id) {
@@ -731,7 +782,9 @@ function targets() {
     const o = observation(n.name, tool.manifest.id);
     const why = cb.disabled && n.enrolled ? targetHint(n) : '';
     const version = o?.installedVersion ? '已安装 ' + o.installedVersion : '';
-    label.append(cb, stack(n.name, [groupText(n), version, why].filter(Boolean).join(' · ')), connectionBadge(n));
+    const busy = o?.idleBlockers?.[action?.id] || (action?.effect === 'read' && busyReason(o));
+    const hint = why || (busy ? '等待空闲 · ' + busy : o?.management?.reason);
+    label.append(cb, stack(n.name, [groupText(n), version, managementText(o), hint].filter(Boolean).join(' · ')), connectionBadge(n));
     list.append(label);
     if (focus === n.name) cb.focus({preventScroll: true});
   }
@@ -914,6 +967,18 @@ async function preview() {
   if (generation !== previewGeneration) return;
   confirmPlan(plan, tool, selectedAction, cfg);
 }
+function showMaintenanceImpact(root, tasks) {
+  const notices = new Set();
+  let mayWait = false;
+  for (const t of tasks) {
+    const o = observation(t.node, t.tool);
+    const source = t.adoption || (['update', 'rollback'].includes(t.action) && o?.management?.state === 'managed' && o.management);
+    if (source?.impact) notices.add(source.impact);
+    if (o?.idleBlockers?.[t.action]) mayWait = true;
+  }
+  for (const notice of notices) root.append(make('p', notice));
+  if (mayWait) root.append(make('p', '忙碌的主机会自动复查，空闲后继续。可在「发布记录」中取消等待。'));
+}
 function confirmPlan(plan, release, selectedAction, cfg) {
   const root = modal('确认发布 · ' + selectedAction.title);
   const context = make('p', release.manifest.id + ' · ' + release.version + ' · ' + plan.tasks.length + ' 台目标机器');
@@ -921,7 +986,17 @@ function confirmPlan(plan, release, selectedAction, cfg) {
   const scroll = make('div');
   scroll.className = 'scroll';
   const tbl = make('table');
+  const adoption = plan.tasks.some(t => t.adoption);
   const rows = plan.tasks.map(t => {
+    const o = observation(t.node, t.tool);
+    const wait = o?.idleBlockers?.[t.action];
+    if (t.adoption) {
+      const source = t.adoption;
+      const change = source.state === 'migrate' ? '迁移到 ' + t.targetVersion : '原地接管，保留 ' + source.version;
+      return [t.node, stack(source.identity, source.entry),
+        stack(change, [source.destination, wait && '等待空闲 · ' + wait].filter(Boolean).join(' · '))];
+    }
+    if (wait && !cfg) return [t.node, t.targetVersion, stack(JSON.stringify(t.params || {}), '等待空闲 · ' + wait)];
     if (!cfg) return [t.node, t.targetVersion, JSON.stringify(t.params || {})];
     const changes = make('div');
     changes.className = 'changes';
@@ -933,9 +1008,10 @@ function confirmPlan(plan, release, selectedAction, cfg) {
     }
     return [t.node, t.targetVersion, changes];
   });
-  table(tbl, ['目标机器', '目标版本', cfg ? '字段变更' : '操作参数'], rows);
+  table(tbl, adoption ? ['目标机器', '原安装', '接管方式'] : ['目标机器', '目标版本', cfg ? '字段变更' : '操作参数'], rows);
   scroll.append(tbl);
   root.append(context, scroll);
+  showMaintenanceImpact(root, plan.tasks);
   const send = button('发布到 ' + plan.tasks.length + ' 台机器', async () => {
     send.disabled = true;
     try {

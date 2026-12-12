@@ -23,6 +23,11 @@ func TestSignedMaintenanceFailureReceipt(t *testing.T) {
 	journal := t.TempDir()
 	for _, tc := range []struct{ script, status, summary string }{
 		{"exit 23", "failed", "exit status 23"},
+		{"exit 75", "failed", "exit status 75"},
+		{`echo '{"status":"waiting-idle","summary":"busy"}' > result.json; exit 75`, p.WaitingIdle, "busy"},
+		{`echo '{"status":"waiting-idle","summary":"busy"}' > result.json; exit 1`, "failed", "exit status 1"},
+		{`echo '{"status":"succeeded","summary":"bad report"}' > result.json; exit 1`, "failed", "exit status 1"},
+		{`echo '{"status":"failed","summary":"missing backup"}' > result.json; exit 1`, "failed", "missing backup"},
 		{"exec /bin/sleep 60", "unknown", "中断"},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

@@ -160,6 +160,7 @@ tbody tr:last-child td { border-bottom: 0; }
 :is(#matrix, #host-tools-table) th:first-child { background: #f8f9fb; }
 #host-tools-table td:first-child { font-family: var(--mono); }
 #host-tools-table td { white-space: nowrap; }
+#host-tools-table .stack { max-width: 30rem; white-space: normal; overflow-wrap: anywhere; }
 .stack { display: grid; justify-items: start; gap: .18rem; min-width: 0; }
 .install-phases { display: grid; gap: .35rem; list-style: none; padding: 0; margin: .4rem 0; }
 .install-phases li { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: .1rem .65rem; font-size: .82rem; }
@@ -233,6 +234,7 @@ button.confirm-delete:hover:enabled { color: white; background: #841f22; border-
 #selection-summary { flex: 1; min-width: 9rem; color: var(--secondary); font-size: .87rem; }
 #history-table { min-width: 640px; }
 #history-table details { max-width: min(32vw, 34rem); min-width: 8rem; }
+#history-table .cancel-wait { margin-top: .25rem; padding: .2rem .45rem; font-size: .78rem; white-space: nowrap; }
 details > summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhere; }
 .pagination { display: flex; justify-content: flex-end; gap: .5rem; padding: .9rem 1.3rem; border-top: 1px solid var(--line); }
 .pagination button { font-size: .85rem; }

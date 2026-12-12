@@ -116,7 +116,7 @@ func (s *Store) Revoke(name string) error {
 	if _, err = tx.Exec("DELETE FROM inventory WHERE node=? AND tool IN (?,?)", name, p.AgentTool, p.ExecutorTool); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE tasks SET state='superseded' WHERE node=? AND state='queued'", name); err != nil {
+	if _, err = tx.Exec("UPDATE tasks SET state='superseded',result=NULL WHERE node=? AND state IN ('queued','waiting-idle')", name); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE tasks SET state='unknown' WHERE node=? AND state='dispatched'", name); err != nil {
@@ -664,6 +664,16 @@ func (s *Store) preview(actor string, readOnly bool, in Selection, rollout *Roll
 			return plan, fmt.Errorf("%s is not enrolled", node)
 		}
 		t := newTask(node, tool, in.Action)
+		if t.Action == p.Adopt && tool.Manifest.SupportsAdoption() {
+			inv, err := toolObservation(tx, node, t.Tool)
+			if err != nil {
+				return plan, err
+			}
+			t.Adoption = inv.AdoptionTarget()
+			if t.Adoption == nil {
+				return plan, fmt.Errorf("%s 缺少可接管的安装记录，请刷新盘点并检查接管条件", node)
+			}
+		}
 		if err = s.checkExecutorGrant(tx, tool, t); err != nil {
 			return plan, err
 		}
@@ -843,7 +853,7 @@ func insertQueuedTask(tx *sql.Tx, t p.Task, actor string, largest p.Values) erro
 func coalescePending(tx *sql.Tx, t p.Task, largest p.Values) error {
 	// A named workflow has its own reviewed order and receipts. Ordinary writes
 	// may coalesce only with other ordinary tasks after that workflow operation.
-	rows, err := tx.Query(`SELECT raw FROM tasks WHERE node=?1 AND tool=?2 AND state IN ('queued','dispatched')
+	rows, err := tx.Query(`SELECT raw FROM tasks WHERE node=?1 AND tool=?2 AND state IN ('queued','dispatched','waiting-idle')
 		AND seq>COALESCE((SELECT MAX(t.seq) FROM tasks t JOIN workflow_tasks w ON w.task=t.id
 			WHERE t.node=?1 AND t.tool=?2 AND t.state IN ('queued','dispatched')),0) ORDER BY seq DESC`, t.Node, t.Tool)
 	if err != nil {
@@ -927,10 +937,11 @@ type dispatchPeer struct {
 	registration                                      int64
 	credentialHash                                    string
 	publishers, proxy, executorUpdates, signedBundles bool
+	idleWait                                          bool
 }
 
 func (s *Store) next(ctx context.Context, node string) (p.Task, error) {
-	return s.nextForAgent(ctx, node, dispatchPeer{publishers: true, proxy: true, executorUpdates: true, signedBundles: true})
+	return s.nextForAgent(ctx, node, dispatchPeer{publishers: true, proxy: true, executorUpdates: true, signedBundles: true, idleWait: true})
 }
 
 func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer) (p.Task, error) {
@@ -953,7 +964,17 @@ func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer
 	for {
 		var raw []byte
 		var state string
-		err = tx.QueryRow("SELECT raw,state FROM tasks WHERE node=? AND state IN ('queued','dispatched') ORDER BY seq LIMIT 1", node).Scan(&raw, &state)
+		// Resume the in-flight receipt first, even if a previous wait has since
+		// come due. A wait only serializes changes to the same tool.
+		err = tx.QueryRow(`SELECT raw,state FROM tasks t WHERE node=? AND state IN ('queued','waiting-idle','dispatched') AND (
+			state='dispatched' OR
+			(state='waiting-idle' AND json_extract(CAST(result AS TEXT),'$.retryAt')<=?) OR
+			(state='queued' AND (action IN ('probe','read-config') OR NOT EXISTS (
+				SELECT 1 FROM tasks w WHERE w.node=t.node AND w.tool=t.tool AND w.state='waiting-idle' AND w.seq<t.seq)
+				OR (action LIKE 'custom.%' AND EXISTS (
+					SELECT 1 FROM bundles b, json_each(CAST(b.meta AS TEXT),'$.manifest.actions') a
+					WHERE b.digest=t.digest AND json_extract(a.value,'$.id')=t.action AND json_extract(a.value,'$.effect')='read')))))
+			ORDER BY state='dispatched' DESC,seq LIMIT 1`, node, time.Now().Unix()).Scan(&raw, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			if err = tx.Commit(); err != nil {
 				return t, err
@@ -990,7 +1011,9 @@ func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer
 		// An in-flight executor can be briefly absent, or already running
 		// the requested version. Let its independent updater replay the receipt.
 		var targetErr error
-		if t.SignedMaintenanceBundle && !peer.signedBundles {
+		if (state == p.WaitingIdle || t.Adoption != nil) && !peer.idleWait {
+			targetErr = fmt.Errorf("%w：请先升级支持接管与等待空闲的 Agent", errTaskTarget)
+		} else if t.SignedMaintenanceBundle && !peer.signedBundles {
 			targetErr = fmt.Errorf("%w：请先升级 Agent，再派发包含签名维护程序的发布包", errTaskTarget)
 		} else if t.Tool == p.ExecutorTool && !peer.executorUpdates {
 			targetErr = fmt.Errorf("%w：此 Agent 不支持执行器升级", errTaskTarget)
@@ -1006,7 +1029,7 @@ func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer
 				rejected.Status = "unknown"
 			}
 		}
-		if state == "queued" && t.RequiresExecutor {
+		if state != "dispatched" && t.RequiresExecutor {
 			tool, err := registeredTool(tx, t.Bundle)
 			if err != nil {
 				return t, err
@@ -1057,7 +1080,8 @@ func (s *Store) nextForAgent(ctx context.Context, node string, peer dispatchPeer
 			}
 			continue
 		}
-		if _, err = tx.Exec("UPDATE tasks SET state='dispatched',raw=? WHERE id=?", raw, t.ID); err != nil {
+		if _, err = tx.Exec(`UPDATE tasks SET state='dispatched',raw=?,
+			result=CASE WHEN state='waiting-idle' THEN NULL ELSE result END WHERE id=?`, raw, t.ID); err != nil {
 			return t, err
 		}
 		return t, tx.Commit()
@@ -1138,6 +1162,30 @@ func writeTaskResult(tx *sql.Tx, t p.Task, res *p.Result, state string) error {
 	return nil
 }
 
+// Once dispatched, cancellation must lose the race to the local executor.
+func (s *Store) cancelWait(id string) error {
+	if !p.Digest.MatchString(id) {
+		return errors.New("无效的任务 ID")
+	}
+	result, err := s.db.Exec(`UPDATE tasks SET state='cancelled',
+		result='{"status":"cancelled","summary":"管理员已取消等待，未执行变更"}'
+		WHERE id=? AND state='waiting-idle'`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	var cancelled bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND state='cancelled')", id).Scan(&cancelled); err != nil {
+		return err
+	}
+	if !cancelled {
+		return errors.New("任务已不在等待空闲状态，请刷新后核对")
+	}
+	return nil
+}
+
 func (s *Store) progress(t p.Task, res p.Result) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1151,7 +1199,7 @@ func (s *Store) progress(t p.Task, res p.Result) error {
 }
 
 func (s *Store) finish(t p.Task, r p.Reply) error {
-	if r.ID != t.ID || !p.Final(r.Result.Status) {
+	if r.ID != t.ID || (!p.Final(r.Result.Status) && r.Result.Status != p.WaitingIdle) {
 		return errors.New("invalid task result")
 	}
 	tx, err := s.db.Begin()
@@ -1159,6 +1207,21 @@ func (s *Store) finish(t p.Task, r p.Reply) error {
 		return err
 	}
 	defer tx.Rollback()
+	r.Result.RetryAt = 0
+	if t.Adoption != nil && r.Result.Status == "succeeded" && !t.Adoption.Verified(r.Inventory, t.Version) {
+		r.Result = p.Result{Status: "unknown", Summary: "接管后未核实受管状态及实际版本"}
+	}
+	if r.Result.Status == p.WaitingIdle {
+		tool, err := registeredTool(tx, t.Bundle)
+		if err != nil {
+			return err
+		}
+		action, ok := tool.Manifest.Action(t.Action)
+		if !ok || p.PlatformTool(t.Tool) || !action.CanWaitForIdle() || r.Result.Summary == "" {
+			return errors.New("invalid idle wait")
+		}
+		r.Result.RetryAt = time.Now().Add(time.Minute).Unix()
+	}
 	if t.Tool == p.AgentTool {
 		// A replayed journal cannot overwrite the version of the process on
 		// this authenticated connection.

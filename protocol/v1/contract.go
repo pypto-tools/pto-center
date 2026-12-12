@@ -397,29 +397,34 @@ type Task struct {
 	RepositorySigned        bool        `json:"repositorySigned,omitempty"`
 	SignedMaintenanceBundle bool        `json:"signedMaintenanceBundle,omitempty"`
 	UpdateProxy             UpdateProxy `json:"updateProxy,omitempty"`
+	Adoption                *Management `json:"adoption,omitempty"`
 }
 type Inventory struct {
-	Presence          string   `json:"presence"`
-	Executor          bool     `json:"executor,omitempty"`
-	ExecutorVersion   string   `json:"executorVersion,omitempty"`
-	ExecutorManaged   bool     `json:"executorManaged,omitempty"`
-	SignedMaintenance bool     `json:"signedMaintenance,omitempty"`
-	WorkerInstance    string   `json:"workerInstance,omitempty"`
-	Platform          string   `json:"platform,omitempty"`
-	Installed         string   `json:"installedVersion,omitempty"`
-	Running           string   `json:"runningVersion,omitempty"`
-	Config            Values   `json:"config"`
-	Activation        string   `json:"activation,omitempty"`
-	SchemaVersion     int      `json:"configSchemaVersion,omitempty"`
-	WrittenRevision   int64    `json:"writtenRevision,omitempty"`
-	EffectiveRevision int64    `json:"effectiveRevision,omitempty"`
-	Capabilities      []string `json:"capabilities,omitempty"`
+	Presence          string            `json:"presence"`
+	Executor          bool              `json:"executor,omitempty"`
+	ExecutorVersion   string            `json:"executorVersion,omitempty"`
+	ExecutorManaged   bool              `json:"executorManaged,omitempty"`
+	SignedMaintenance bool              `json:"signedMaintenance,omitempty"`
+	AdoptionReady     bool              `json:"adoptionReady,omitempty"`
+	WorkerInstance    string            `json:"workerInstance,omitempty"`
+	Platform          string            `json:"platform,omitempty"`
+	Installed         string            `json:"installedVersion,omitempty"`
+	Running           string            `json:"runningVersion,omitempty"`
+	Config            Values            `json:"config"`
+	Activation        string            `json:"activation,omitempty"`
+	SchemaVersion     int               `json:"configSchemaVersion,omitempty"`
+	WrittenRevision   int64             `json:"writtenRevision,omitempty"`
+	EffectiveRevision int64             `json:"effectiveRevision,omitempty"`
+	Capabilities      []string          `json:"capabilities,omitempty"`
+	Management        *Management       `json:"management,omitempty"`
+	IdleBlockers      map[string]string `json:"idleBlockers,omitempty"`
 }
 type Result struct {
 	Status  string        `json:"status"`
 	Summary string        `json:"summary,omitempty"`
 	Data    any           `json:"data,omitempty"`
 	Phases  InstallPhases `json:"phases,omitempty"`
+	RetryAt int64         `json:"retryAt,omitempty"`
 }
 
 func (o Inventory) HasConfig(values Values) bool {

@@ -179,6 +179,7 @@ func (a Agent) connect(ctx context.Context, key string) error {
 	h.Set(p.UpdateProxyHeader, "1")
 	h.Set(p.ProxyCheckHeader, "1")
 	h.Set(p.ExecutorUpdatesHeader, "1")
+	h.Set(p.IdleWaitHeader, "1")
 	if a.managed {
 		h.Set(p.AgentManagedHeader, "1")
 	}
@@ -264,6 +265,9 @@ func (a Agent) connect(ctx context.Context, key string) error {
 		reply, err := a.handle(ctx, key, task, report)
 		if err != nil {
 			return err
+		}
+		if reply.Result.Status == p.WaitingIdle && response.Header.Get(p.IdleWaitHeader) != "1" {
+			reply.Result = p.Result{Status: "conflict", Summary: reply.Result.Summary + "，请升级 Center 后重新发布"}
 		}
 		if err = send(reply); err != nil {
 			return err
@@ -406,7 +410,13 @@ func (a Agent) handle(ctx context.Context, key string, t p.Task, emit func(p.Res
 			return reply, errors.New("task ID reused for different request")
 		}
 		if j.Reply != nil {
-			return boundedReply(*j.Reply), nil
+			if j.Reply.Result.Status != p.WaitingIdle {
+				return boundedReply(*j.Reply), nil
+			}
+			// A wait is explicit evidence that no mutation started. Replace
+			// it with a fresh durable intent before checking the same task again.
+			started = false
+			j.Reply = nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return reply, err
@@ -532,7 +542,11 @@ func (r adapter) call(ctx context.Context, t p.Task, emit func(p.Result) error) 
 			}
 			continue
 		}
-		if !p.Final(event.Status) {
+		// A system adapter's preflight runs before the independent root
+		// step. A new user may have appeared since the first observation.
+		wait := event.Status == p.WaitingIdle && r.system != nil && t.Action != "install" &&
+			t.Action != "probe" && t.Action != "read-config" && t.Action != "validate-config" && event.Summary != ""
+		if !p.Final(event.Status) && !wait {
 			err = errors.New("invalid adapter state")
 			break
 		}
@@ -665,6 +679,14 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 	if o.Presence == "absent" {
 		return end("skipped", "未安装")
 	}
+	if t.Action == p.Adopt && tool.Manifest.SupportsAdoption() {
+		if !t.Adoption.Matches(&o) {
+			return end("conflict", "原安装或接管条件已变化，请重新检查")
+		}
+		if !t.Adoption.Allows(t.Version) {
+			return end("conflict", "接管迁移只能选择相同或更高版本")
+		}
+	}
 	if t.Action == "activate" && o.Installed != "" && o.Installed != t.Version {
 		return end("conflict", "本机已安装版本与激活目标不符")
 	}
@@ -698,6 +720,9 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 		if err = p.Validate(input, t.Params); err != nil {
 			return end("failed", "动作参数不符合规范")
 		}
+	}
+	if reason := o.IdleBlockers[t.Action]; reason != "" && action.CanWaitForIdle() {
+		return end(p.WaitingIdle, reason)
 	}
 	if t.Action == "apply-config" {
 		if (t.RequireTargetVersion || t.RequiresExecutor) && (o.Installed != t.Version || o.Running != t.Version) {
@@ -750,12 +775,18 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 	if res.Status == "succeeded" && run.system != nil {
 		res = run.system(ctx)
 	}
+	if res.Status == p.WaitingIdle && !action.CanWaitForIdle() {
+		return end("unknown", "此动作不能等待空闲，请核对执行结果")
+	}
 	reply.Result = res
 	if action.Effect == "change" {
 		verified, err := run.observe(ctx, t, tool)
 		reply.Inventory = &verified
 		if err != nil && res.Status == "succeeded" {
 			return end("unknown", "执行后读回失败")
+		}
+		if t.Adoption != nil && res.Status == "succeeded" && !t.Adoption.Verified(&verified, t.Version) {
+			return end("unknown", "接管后未核实受管状态及实际版本")
 		}
 		if t.Action == "apply-config" && res.Status == "succeeded" {
 			if !verified.HasConfig(t.Values) {
