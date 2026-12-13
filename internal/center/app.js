@@ -688,8 +688,11 @@ function targetHint(n, id = action?.id) {
     if (id === 'custom.adopt' && o.management?.state === 'managed') return '已受管';
     return '不支持此操作';
   }
-  if (id === 'custom.adopt' && o.management?.state === 'migrate' && o.installedVersion !== targetVersion(tool) &&
-      versionActionHint(o.installedVersion, targetVersion(tool), 'update')) return '接管迁移只能选择相同或更高版本';
+  if (id === 'custom.adopt' && o.management?.state === 'migrate') {
+    if (!o.management.destination?.trim()) return '缺少迁移目标入口，请重新检查';
+    if (o.installedVersion !== targetVersion(tool) &&
+        versionActionHint(o.installedVersion, targetVersion(tool), 'update')) return '接管迁移只能选择相同或更高版本';
+  }
   return versionActionHint(o.installedVersion, targetVersion(tool), id);
 }
 function versionActionHint(installed, targetVersion, id) {
@@ -993,8 +996,9 @@ function confirmPlan(plan, release, selectedAction, cfg) {
     if (t.adoption) {
       const source = t.adoption;
       const change = source.state === 'migrate' ? '迁移到 ' + t.targetVersion : '原地接管，保留 ' + source.version;
-      return [t.node, stack(source.identity, source.entry),
-        stack(change, [source.destination, wait && '等待空闲 · ' + wait].filter(Boolean).join(' · '))];
+      const details = stack(change, [source.destination, wait && '等待空闲 · ' + wait].filter(Boolean).join(' · '));
+      if (t.params && Object.keys(t.params).length) details.append(make('small', '操作参数 · ' + JSON.stringify(t.params)));
+      return [t.node, stack(source.version + ' · ' + source.identity, source.entry), details];
     }
     if (wait && !cfg) return [t.node, t.targetVersion, stack(JSON.stringify(t.params || {}), '等待空闲 · ' + wait)];
     if (!cfg) return [t.node, t.targetVersion, JSON.stringify(t.params || {})];

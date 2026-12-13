@@ -775,10 +775,15 @@ func (a Agent) execute(ctx context.Context, t p.Task, tool p.Tool, b p.Release, 
 	if res.Status == "succeeded" && run.system != nil {
 		res = run.system(ctx)
 	}
-	if res.Status == p.WaitingIdle && !action.CanWaitForIdle() {
-		return end("unknown", "此动作不能等待空闲，请核对执行结果")
-	}
 	reply.Result = res
+	if res.Status == p.WaitingIdle {
+		if !action.CanWaitForIdle() {
+			return end("unknown", "此动作不能等待空闲，请核对执行结果")
+		}
+		// A pre-write refusal leaves the original observation valid. The next
+		// attempt probes again before it can change the installation.
+		return reply
+	}
 	if action.Effect == "change" {
 		verified, err := run.observe(ctx, t, tool)
 		reply.Inventory = &verified

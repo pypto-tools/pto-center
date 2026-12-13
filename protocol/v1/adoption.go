@@ -27,6 +27,10 @@ type Management struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
+func (m *Management) hasTarget() bool {
+	return m != nil && (m.State == "adopt" || m.State == "migrate" && strings.TrimSpace(m.Destination) != "")
+}
+
 // Bind only the stable source of the proposed change. Process counts and
 // other transient evidence can change while the operator reviews a plan.
 func (o *Inventory) AdoptionTarget() *Management {
@@ -34,7 +38,7 @@ func (o *Inventory) AdoptionTarget() *Management {
 		return nil
 	}
 	m := o.Management
-	if m == nil || (m.State != "adopt" && m.State != "migrate") || m.Provider == "" || m.Entry == "" || m.Identity == "" {
+	if !m.hasTarget() || m.Provider == "" || m.Entry == "" || m.Identity == "" {
 		return nil
 	}
 	target := *m
@@ -51,11 +55,11 @@ func (m *Management) Matches(o *Inventory) bool {
 // In-place adoption pins the original package, even when a more recent
 // release carries the adapter. Migration may move to a newer version only.
 func (m *Management) Allows(version string) bool {
-	return m != nil && (m.State == "adopt" || m.Version == version || ReleaseDirection(m.Version, version) == "update")
+	return m.hasTarget() && (m.State == "adopt" || m.Version == version || ReleaseDirection(m.Version, version) == "update")
 }
 
 func (m *Management) Verified(o *Inventory, version string) bool {
-	if m == nil || o == nil || o.Presence != "present" || o.Management == nil || o.Management.State != "managed" {
+	if !m.hasTarget() || o == nil || o.Presence != "present" || o.Management == nil || o.Management.State != "managed" {
 		return false
 	}
 	if m.State == "adopt" {
@@ -63,7 +67,7 @@ func (m *Management) Verified(o *Inventory, version string) bool {
 		if o.Management.Identity != m.Identity || o.Management.Entry != m.Entry || o.Management.Digest != m.Digest {
 			return false
 		}
-	} else if m.Destination != "" && o.Management.Entry != m.Destination {
+	} else if o.Management.Entry != m.Destination {
 		return false
 	}
 	return o.Installed == version && o.Running == version

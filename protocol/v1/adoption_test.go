@@ -41,6 +41,25 @@ func TestAdoptionPinsSourceAndEffectiveVersion(t *testing.T) {
 	}
 }
 
+func TestAdoptionRequiresMigrationDestination(t *testing.T) {
+	for _, destination := range []string{"", "  "} {
+		source := Management{State: "migrate", Provider: "RPM", Identity: "tmux-3.3a", Entry: "/usr/bin/tmux", Destination: destination}
+		before := Inventory{Presence: "present", Installed: "v3.3.1", Capabilities: []string{Adopt}, Management: &source}
+		if before.AdoptionTarget() != nil {
+			t.Fatalf("migration with destination %q was eligible for preview", destination)
+		}
+		// A receipt for a plan saved by an older Center must also fail closed.
+		source.Version = before.Installed
+		for _, entry := range []string{destination, "/usr/local/bin/tmux"} {
+			after := Inventory{Presence: "present", Installed: "v3.8.0", Running: "v3.8.0",
+				Management: &Management{State: "managed", Entry: entry}}
+			if source.Verified(&after, "v3.8.0") {
+				t.Fatalf("destination %q verified with entry %q", destination, entry)
+			}
+		}
+	}
+}
+
 func TestOnlyExplicitPreflightCanWait(t *testing.T) {
 	if Final(WaitingIdle) {
 		t.Fatal("a wait must not be terminal")
