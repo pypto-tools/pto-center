@@ -398,6 +398,7 @@ type Node struct {
 	Seen         int64         `json:"seen"`
 	Enrolled     bool          `json:"enrolled"`
 	Online       bool          `json:"online"`
+	CanProxy     bool          `json:"canProxy"`
 	Status       *p.HostStatus `json:"status,omitempty"`
 	StatusAt     int64         `json:"statusAt,omitempty"`
 	UpdateProxy  p.UpdateProxy `json:"updateProxy,omitempty"`

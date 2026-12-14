@@ -268,6 +268,7 @@ func (s *Server) AdminHandler() http.Handler {
 					node := &state.Nodes[i]
 					peer := s.peers[node.Name]
 					node.Online = peer != nil && peer.registration == node.Registration
+					node.CanProxy = node.Online && peer.proxy
 				}
 				s.mu.Unlock()
 				updates, err := s.centerUpdateInfo()
@@ -815,7 +816,8 @@ func (s *Server) servePeer(w http.ResponseWriter, r *http.Request, node string) 
 	if previous != nil {
 		previous.cancel()
 	}
-	peer := &nodePeer{registration: dispatch.registration, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	peer := &nodePeer{registration: dispatch.registration, proxy: dispatch.proxy, cancel: cancel,
+		wake: make(chan struct{}, 1), done: make(chan struct{})}
 	if r.Header.Get(p.ProxyCheckHeader) == "1" {
 		peer.checks = make(chan *nodeProxyCall, 1)
 	}

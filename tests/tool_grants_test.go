@@ -173,6 +173,18 @@ print(json.dumps({"status":"succeeded","data":data}))
 	d.eval(`edit.click(); box('update','CI').click(); box('custom.adopt','CI').click(); save(); true`)
 	d.wait(`!q('#dialog').open && !update.disabled && row('managed').includes('可更新到 v1.5.30') &&
 		row('standalone').includes('可接管') && summary.textContent.includes('1 台可更新')`)
+	d.eval(`const managed = state.nodes.find(n => n.name === 'managed');
+		managed.updateProxy = 'http://127.0.0.1:7890'; targets(); true`)
+	d.wait(`managed.canProxy && !update.disabled && summary.textContent.includes('1 台可更新')`)
+	d.eval(`managed.canProxy = false; targets(); true`)
+	d.wait(`update.disabled && row('managed').includes('不支持更新代理') &&
+		summary.textContent.includes('0 台可更新') && !summary.querySelector('button') &&
+		['pto-agent','pto-executor','pto-center'].every(id => {
+			const component = {manifest:{id}};
+			return targetHint(managed,'update',component) === targetHint({...managed,updateProxy:''},'update',component);
+		})`)
+	d.eval(`managed.updateProxy = ''; targets(); true`)
+	d.wait(`!update.disabled && summary.textContent.includes('1 台可更新')`)
 	d.eval(`q('#all').click();true`)
 	d.wait(`update.disabled && !!summary.querySelector('button')`)
 	d.eval(`summary.querySelector('button').click();true`)

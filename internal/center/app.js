@@ -122,8 +122,11 @@ function toolCategory(repository) {
   const slug = repository.toLowerCase();
   return slug.startsWith('pypto-tools/') && slug !== 'pypto-tools/pto-external-tools' ? 'internal' : 'external';
 }
+function platformTool(id) {
+  return ['pto-agent', 'pto-center', 'pto-executor'].includes(id);
+}
 function installedCategory(id, version) {
-  if (['pto-agent', 'pto-center', 'pto-executor'].includes(id)) return 'internal';
+  if (platformTool(id)) return 'internal';
   const versions = toolRepositories.get(id);
   return toolCategory(versions?.get(version) || versions?.values().next().value);
 }
@@ -769,6 +772,8 @@ function supportsAdoption(release) {
 function targetHint(n, id = action?.id, release = tool) {
   if (!n.enrolled) return '未接入';
   const {manifest} = release, o = observation(n.name, manifest.id);
+  if (id && n.online && n.updateProxy && !n.canProxy && !platformTool(manifest.id))
+    return '当前 Agent 不支持更新代理，请先升级 Agent';
   if (manifest.id === 'pto-agent' || manifest.id === 'pto-executor') {
     const component = manifest.id === 'pto-executor' ? '执行器' : 'Agent';
     if (!o?.platform) return '尚未上报' + component + '版本';
