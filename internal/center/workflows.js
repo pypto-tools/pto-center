@@ -203,13 +203,13 @@ function createWorkflowPage() {
       const next = releases.find(t => !used.has(t.manifest.id)) || releases[0];
       steps.push(editorStep(next.digest, {}));
       draw();
-      steps.at(-1).choice.focus();
+      steps.at(-1).software.focus();
     });
     function editorStep(digest, saved) {
-      const li = make('li'), row = make('div'), choice = make('select'), config = make('div');
+      const li = make('li'), row = make('div'), software = make('select'), choice = make('select'), config = make('div');
       row.className = 'wf-edit-row';
-      selectToolReleases(choice, releases, digest);
-      const step = {li, choice, fields: [], release: null};
+      selectToolReleases(software, choice, releases, digest);
+      const step = {li, software, choice, fields: [], release: null};
       const drafts = new Map();
       function selectRelease() {
         if (step.release) drafts.set(step.release.digest, step.fields);
@@ -254,11 +254,11 @@ function createWorkflowPage() {
         const i = steps.indexOf(step);
         [steps[i], steps[i + by]] = [steps[i + by], steps[i]];
         draw();
-        choice.focus();
+        software.focus();
       }
       step.up = button('上移', () => move(-1));
       step.down = button('下移', () => move(1));
-      row.append(choice, step.up, step.down, button('移除', () => { steps.splice(steps.indexOf(step), 1); draw(); }));
+      row.append(software, choice, step.up, step.down, button('移除', () => { steps.splice(steps.indexOf(step), 1); draw(); }));
       li.append(row, config);
       choice.onchange = selectRelease;
       selectRelease();
@@ -266,6 +266,7 @@ function createWorkflowPage() {
     }
     function draw() {
       list.replaceChildren(...steps.map((s, i) => {
+        s.software.setAttribute('aria-label', '第 ' + (i + 1) + ' 步的工具');
         s.choice.setAttribute('aria-label', '第 ' + (i + 1) + ' 步的软件版本');
         s.up.disabled = i === 0;
         s.down.disabled = i === steps.length - 1;

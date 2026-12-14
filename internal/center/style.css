@@ -114,7 +114,7 @@ nav a[aria-current=page] { background: #32333a; color: #fbfbfc; font-weight: 600
 .wf-edit-steps { padding-left:1.7rem; }
 .wf-edit-steps li { margin:.55rem 0; }
 .wf-edit-row { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; }
-.wf-edit-row select { min-width:0; flex:1 1 14rem; }
+.wf-edit-row select { min-width:0; flex:1 1 11rem; text-overflow:ellipsis; }
 .wf-edit-row button { padding:.3rem .5rem; }
 .tools-icon { background: linear-gradient(currentColor 0 0) center 4px/100% 1.5px, linear-gradient(currentColor 0 0) center 12px/100% 1.5px; background-repeat: no-repeat; }
 .tools-icon::before, .tools-icon::after { content: ""; position: absolute; width: 3px; height: 6px; border-radius: 1px; background: currentColor; }
@@ -178,8 +178,20 @@ tbody tr:last-child td { border-bottom: 0; }
 .picker { display: flex; align-items: center; flex-wrap: wrap; gap: .85rem; padding: 1.1rem 1.3rem; }
 .picker label { font-weight: 640; }
 .picker select { flex: 1; max-width: 34rem; min-width: min(12rem, 100%); }
-.picker .category-select { flex: 0 0 auto; min-width: 0; }
 .picker .empty { padding: 0; }
+#tool-count { margin-left: .5rem; font-weight: 450; }
+#tool-list { max-height: 21rem; overflow-y: auto; border-radius: 0 0 12px 12px; }
+.tool-row { display: grid; grid-template-columns: minmax(0, 1fr) min(38%, 19rem); align-items: center; gap: 1rem; padding: 0 1.3rem; }
+.tool-row + .tool-row { border-top: 1px solid var(--line); }
+.tool-row:hover { background: #f8f9fa; }
+.tool-row:has(input:checked) { background: #f0f6fb; box-shadow: inset 3px 0 var(--accent); }
+.tool-row label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 .85rem; padding: .6rem 0; min-height: 4.1rem; cursor: pointer; }
+.tool-row input { margin: 0; }
+.tool-row strong { font-size: .96rem; font-weight: 600; overflow-wrap: anywhere; }
+.tool-row small { color: var(--secondary); font-size: .82rem; }
+.tool-row select { min-width: 0; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#tool-current { overflow-wrap: anywhere; }
+#operations { margin-bottom: 1.2rem; }
 .workbench { display: grid; grid-template-columns: minmax(230px,.85fr) minmax(0,1.4fr); align-items: start; gap: 1.1rem; }
 .workbench .panel { margin: 0; }
 .target-controls, .action-list, #inputs { padding: 1rem 1.2rem; }
@@ -284,10 +296,16 @@ pre { margin: .55rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; paddin
   .workbench { grid-template-columns: minmax(0,1fr); gap: .85rem; }
   .targets { max-height: 15rem; }
   .picker label { width: 100%; }
+  .tool-row { grid-template-columns: minmax(0, 1fr) 45%; gap: .45rem; padding: 0 .9rem; }
+  .tool-row label { grid-template-columns: auto minmax(0, 1fr); gap: 0 .55rem; }
+  .tool-row input { grid-row: span 2; }
+  .tool-row small { font-size: .75rem; }
+  .wf-edit-row select { flex-basis: calc(50% - .35rem); }
   #updated { display: none; }
   #dialog-body { padding: .9rem; }
 }
 @media (max-width: 380px) {
+  .masthead .brand span { display: none; }
   main { padding-left: .7rem; padding-right: .7rem; }
 }
 
