@@ -275,11 +275,20 @@ func (s *Server) AdminHandler() http.Handler {
 					problem(w, 500, err)
 					return
 				}
+				var grants map[string]toolGrants
+				if admin {
+					grants, err = s.Store.grantsForTools(state.Tools)
+					if err != nil {
+						problem(w, 500, err)
+						return
+					}
+				}
 				respond(w, 200, struct {
 					State
-					Role         string           `json:"role"`
-					CenterUpdate centerUpdateInfo `json:"centerUpdate"`
-				}{state, name, updates})
+					Role         string                `json:"role"`
+					CenterUpdate centerUpdateInfo      `json:"centerUpdate"`
+					ToolGrants   map[string]toolGrants `json:"toolGrants,omitempty"`
+				}{state, name, updates, grants})
 			case "/api/agent-versions":
 				node := r.URL.Query().Get("node")
 				if !p.Name.MatchString(node) {
@@ -353,6 +362,8 @@ func (s *Server) AdminHandler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		case "/api/executor-grants", "/api/maintenance-grants":
 			s.executorGrants(w, r, admin)
+		case "/api/tool-grants":
+			s.saveToolGrants(w, r, admin)
 		case "/api/tool-publisher", "/api/check-tool-release":
 			if !admin {
 				http.Error(w, "administrator required", 403)
