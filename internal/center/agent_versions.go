@@ -16,13 +16,13 @@ var errTaskTarget = errors.New("目标主机不可用")
 
 type componentReport struct {
 	agentVersion, instance, executor, executorVersion string
-	managed, signedMaintenance                        bool
+	managed, signedMaintenance, adoptionReady         bool
 }
 
 func readComponents(h http.Header) componentReport {
 	return componentReport{agentVersion: h.Get(p.AgentVersionHeader), instance: h.Get(p.WorkerInstanceHeader),
 		executor: h.Get(p.ExecutorHeader), executorVersion: h.Get(p.ExecutorVersionHeader), managed: h.Get(p.ExecutorManagedHeader) == "1",
-		signedMaintenance: h.Get(p.SignedMaintenanceHeader) == "1"}
+		signedMaintenance: h.Get(p.SignedMaintenanceHeader) == "1", adoptionReady: h.Get(p.AdoptionHeader) == "1"}
 }
 
 func (r componentReport) apply(inv *p.Inventory) error {
@@ -31,6 +31,7 @@ func (r componentReport) apply(inv *p.Inventory) error {
 	}
 	inv.Executor, inv.ExecutorVersion, inv.ExecutorManaged = r.executor == "1", r.executorVersion, r.managed
 	inv.SignedMaintenance = r.signedMaintenance
+	inv.AdoptionReady = r.adoptionReady && r.signedMaintenance
 	return nil
 }
 
@@ -187,6 +188,30 @@ func componentTargetReason(tool string, inv *p.Inventory, platforms []string, ac
 }
 
 func checkTaskTarget(tx *sql.Tx, t p.Task) error {
+	if t.Adoption != nil {
+		inv, err := toolObservation(tx, t.Node, t.Tool)
+		if err != nil {
+			return err
+		}
+		if !t.Adoption.Matches(inv) {
+			return fmt.Errorf("%w，%s：原安装或接管条件已变化，请重新检查", errTaskTarget, t.Node)
+		}
+		if !t.Adoption.Allows(t.Version) {
+			return fmt.Errorf("%w，%s：接管迁移只能选择相同或更高版本", errTaskTarget, t.Node)
+		}
+		// A second publication must not silently take over after the user
+		// cancels a wait. A replay of this same task is still permitted.
+		var pending bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE node=? AND tool=? AND action=?
+			AND state IN ('queued','dispatched','waiting-idle') AND id<>?
+			AND json_type(CAST(raw AS TEXT),'$.adoption')='object')`, t.Node, t.Tool, t.Action, t.ID).Scan(&pending)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return fmt.Errorf("%w，%s：已有接管任务，请在发布记录中查看", errTaskTarget, t.Node)
+		}
+	}
 	if t.Tool != p.AgentTool && t.Tool != p.ExecutorTool && t.Action != "update" && t.Action != "rollback" {
 		return nil
 	}

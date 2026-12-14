@@ -116,6 +116,20 @@ func signedMaintenance(ctx context.Context, journal string, t p.Task, release p.
 		if ctx.Err() != nil || errors.As(err, &exit) && exit.ExitCode() < 0 {
 			return failure("unknown", fmt.Errorf("签名维护程序中断，请核对本机状态：%w", err))
 		}
+		// Only an explicit pre-write refusal may be retried. Never forward
+		// arbitrary process output or infer a wait from an exit code alone.
+		raw, readErr := f.ReadLimit(filepath.Join(dir, "result.json"), 4096)
+		var report p.Result
+		if readErr == nil && json.Unmarshal(raw, &report) == nil && report.Summary != "" {
+			switch report.Status {
+			case "failed", "conflict", "unknown":
+				return failure(report.Status, errors.New(report.Summary))
+			case p.WaitingIdle:
+				if exit != nil && exit.ExitCode() == 75 {
+					return failure(p.WaitingIdle, errors.New(report.Summary))
+				}
+			}
+		}
 		return failure("failed", fmt.Errorf("签名维护程序执行失败：%w", err))
 	}
 	return p.Result{Status: "succeeded", Summary: "签名维护程序已完成 " + t.Action}

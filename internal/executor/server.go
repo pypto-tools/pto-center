@@ -136,14 +136,19 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 	}
 	path := filepath.Join(s.journal, id+".json")
 	raw, err := f.ReadLimit(path, 8192)
+	writeIntent := f.Create
 	if err == nil {
 		var prior receipt
-		if json.Unmarshal(raw, &prior) != nil || prior.Hash != hash || !p.Final(prior.Result.Status) {
+		if json.Unmarshal(raw, &prior) != nil || prior.Hash != hash ||
+			(!p.Final(prior.Result.Status) && prior.Result.Status != p.WaitingIdle) {
 			return failure("unknown", errors.New("系统操作曾开始，结果需要核对"))
 		}
-		return prior.Result
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+		if prior.Result.Status != p.WaitingIdle {
+			return prior.Result
+		}
+		// Only an explicit pre-write wait can be retried with this task ID.
+		writeIntent = f.Replace
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return failure("unknown", err)
 	}
 	t := auth.Task
@@ -203,7 +208,7 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 		return failure("failed", err)
 	}
 	start, _ := json.Marshal(receipt{Hash: hash})
-	if err = f.Create(path, start, 0600); err != nil {
+	if err = writeIntent(path, start, 0600); err != nil {
 		return failure("unknown", err)
 	}
 	// Once the intent is durable the executor owns the operation until its receipt is recorded.
@@ -213,6 +218,9 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 	switch op {
 	case p.SignedMaintenance:
 		result = signedMaintenance(operation, s.journal, t, bundle.Release)
+		if result.Status == p.WaitingIdle && !action.CanWaitForIdle() {
+			result = failure("unknown", errors.New("该操作不能等待空闲，请核对执行结果"))
+		}
 	case "native-maintenance":
 		result = s.host.maintenance(operation, s.journal, t, bundle.Release)
 	default:
@@ -232,6 +240,7 @@ func (s *Server) apply(ctx context.Context, id, hash, key string) p.Result {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
+		w.Header().Set(p.IdleWaitHeader, "1")
 		w.Header().Set(p.UpdateProxyHeader, "1")
 		w.Header().Set(p.SignedMaintenanceHeader, "1")
 		w.Header().Set(p.ExecutorVersionHeader, buildversion.Current())

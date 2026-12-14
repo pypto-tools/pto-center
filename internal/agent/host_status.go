@@ -44,6 +44,9 @@ func (a Agent) reportHostStatus(ctx context.Context, client *http.Client, key st
 
 func setExecutorHeaders(h http.Header, inv p.Inventory) {
 	h.Set(p.ExecutorVersionHeader, inv.ExecutorVersion)
+	if inv.AdoptionReady {
+		h.Set(p.AdoptionHeader, "1")
+	}
 	if inv.ExecutorManaged {
 		h.Set(p.ExecutorManagedHeader, "1")
 	}

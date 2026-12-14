@@ -344,7 +344,7 @@ func recordRolloutProof(tx *sql.Tx, t p.Task, r p.Reply) error {
 	if t.Action == "probe" && r.Result.Status == "succeeded" {
 		_, err := tx.Exec(`UPDATE rollout_members SET proof=? WHERE node=? AND proof IS NULL AND excluded=''
 			AND rollout IN (SELECT id FROM rollouts WHERE bundle=?)
-			AND task IN (SELECT id FROM tasks WHERE node=? AND state NOT IN ('queued','dispatched')
+			AND task IN (SELECT id FROM tasks WHERE node=? AND state NOT IN ('queued','dispatched','waiting-idle')
 			AND seq < (SELECT seq FROM tasks WHERE id=?))`, t.ID, t.Node, t.Bundle, t.Node, t.ID)
 		return err
 	}

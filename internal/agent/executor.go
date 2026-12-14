@@ -21,7 +21,7 @@ func (a Agent) systemStep(ctx context.Context, t p.Task, key string) p.Result {
 	}
 	client := executorclient.Client(socket, p.ExecutorRunLimit+p.ExecutorRecoveryLimit+time.Minute)
 	defer client.CloseIdleConnections()
-	if t.UpdateProxy != "" {
+	if t.UpdateProxy != "" || t.Adoption != nil {
 		readyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		check, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://localhost/ready", nil)
@@ -30,10 +30,13 @@ func (a Agent) systemStep(ctx context.Context, t p.Task, key string) p.Result {
 		}
 		resp, err := client.Do(check)
 		if err != nil {
-			return p.Result{Status: "failed", Summary: "无法连接本机 root 执行器以检查更新代理支持"}
+			return p.Result{Status: "failed", Summary: "无法连接本机 root 执行器以检查任务支持"}
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent || resp.Header.Get(p.UpdateProxyHeader) != "1" {
+		if t.Adoption != nil && (resp.StatusCode != http.StatusNoContent || resp.Header.Get(p.IdleWaitHeader) != "1") {
+			return p.Result{Status: "failed", Summary: "请先升级支持接管与等待空闲的 root 执行器"}
+		}
+		if t.UpdateProxy != "" && (resp.StatusCode != http.StatusNoContent || resp.Header.Get(p.UpdateProxyHeader) != "1") {
 			return p.Result{Status: "failed", Summary: "请先升级本机 root 执行器，再执行使用更新代理的系统任务"}
 		}
 	}
@@ -78,7 +81,8 @@ func postSystemTask(client *http.Client, req *http.Request) (p.Result, error) {
 	}
 	defer resp.Body.Close()
 	var res p.Result
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&res) != nil || !p.Final(res.Status) {
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&res) != nil ||
+		(!p.Final(res.Status) && res.Status != p.WaitingIdle) {
 		return p.Result{}, errors.New("本机 root 执行器回执无效")
 	}
 	return res, nil

@@ -21,11 +21,44 @@ import (
 	p "github.com/pypto-tools/pto-center/protocol/v1"
 )
 
+func (l *lab) addExecutor(name string, first p.Tool, root string) {
+	t := l.t
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(l.nodes.Certificate())
+	l.add(name, first)
+	l.stop(name)
+	a := l.agents[name]
+	a.ExecutorSocket = filepath.Join(t.TempDir(), "x.sock")
+	listener, err := net.Listen("unix", a.ExecutorSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := executor.Host{Directory: filepath.Join(root, name+"-managed"), Systemctl: func(context.Context, ...string) error {
+		return errors.New("no maintenance unit on this node")
+	}}
+	handler, err := executor.New(name, l.nodes.URL, &tls.Config{RootCAs: roots}, l.priv.Public().(ed25519.PublicKey), filepath.Join(root, name+"-journal"), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+	l.agents[name] = a
+	l.start(name)
+	l.until(func(s center.State) bool {
+		for _, o := range s.Inventory {
+			if o.Node == name && o.Tool == p.AgentTool && o.SignedMaintenance {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func TestSignedMaintenanceFromCenter(t *testing.T) {
 	l := newLab(t)
 	root := t.TempDir()
-	roots := x509.NewCertPool()
-	roots.AddCert(l.nodes.Certificate())
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -97,34 +130,7 @@ else:
 	first := register("v1.0.0", program)
 	nodes := []string{"signed-a", "signed-b"}
 	for i, name := range nodes {
-		l.add(name, first)
-		l.stop(name)
-		a := l.agents[name]
-		a.ExecutorSocket = filepath.Join(t.TempDir(), "x.sock")
-		listener, err := net.Listen("unix", a.ExecutorSocket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		host := executor.Host{Directory: filepath.Join(root, name+"-managed"), Systemctl: func(context.Context, ...string) error {
-			return errors.New("no maintenance unit on this node")
-		}}
-		handler, err := executor.New(name, l.nodes.URL, &tls.Config{RootCAs: roots}, l.priv.Public().(ed25519.PublicKey), filepath.Join(root, name+"-journal"), host)
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := &http.Server{Handler: handler}
-		go server.Serve(listener)
-		t.Cleanup(func() { server.Close() })
-		l.agents[name] = a
-		l.start(name)
-		l.until(func(s center.State) bool {
-			for _, o := range s.Inventory {
-				if o.Node == name && o.Tool == p.AgentTool && o.SignedMaintenance {
-					return true
-				}
-			}
-			return false
-		})
+		l.addExecutor(name, first, root)
 		if l.request("admin", "POST", "/api/node-update-proxy", map[string]string{"name": name, "expected": "", "proxy": "http://127.0.0.1:" + strconv.Itoa(7890+i)}, nil) != 204 {
 			t.Fatal("proxy")
 		}
