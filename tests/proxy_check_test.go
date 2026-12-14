@@ -149,15 +149,19 @@ func TestProxyCheckConnectionLifetime(t *testing.T) {
 		t.Cleanup(func() { conn.Close() })
 		return conn
 	}
+	h.Set(p.UpdateProxyHeader, "1")
 	old := connect()
+	l.until(func(s center.State) bool { return s.Nodes[0].Online && s.Nodes[0].CanProxy })
 	in := map[string]string{"name": node, "proxy": ""}
 	if code, body := l.requestBody("admin", "POST", testProxyPath, in); code != 409 || !strings.Contains(string(body), "升级 Agent") {
 		t.Fatal(code, string(body))
 	}
 	old.Close()
-	l.until(func(s center.State) bool { return !s.Nodes[0].Online })
+	l.until(func(s center.State) bool { return !s.Nodes[0].Online && !s.Nodes[0].CanProxy })
+	h.Del(p.UpdateProxyHeader)
 	h.Set(p.ProxyCheckHeader, "1")
 	conn := connect()
+	l.until(func(s center.State) bool { return s.Nodes[0].Online && !s.Nodes[0].CanProxy })
 	status := make(chan int, 1)
 	go func() { status <- l.request("admin", "POST", testProxyPath, in, nil) }()
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))

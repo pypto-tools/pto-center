@@ -122,8 +122,11 @@ function toolCategory(repository) {
   const slug = repository.toLowerCase();
   return slug.startsWith('pypto-tools/') && slug !== 'pypto-tools/pto-external-tools' ? 'internal' : 'external';
 }
+function platformTool(id) {
+  return ['pto-agent', 'pto-center', 'pto-executor'].includes(id);
+}
 function installedCategory(id, version) {
-  if (['pto-agent', 'pto-center', 'pto-executor'].includes(id)) return 'internal';
+  if (platformTool(id)) return 'internal';
   const versions = toolRepositories.get(id);
   return toolCategory(versions?.get(version) || versions?.values().next().value);
 }
@@ -189,7 +192,10 @@ function installPhaseList(phases, active) {
 }
 function actionTitle(t) {
   const release = state.tools.find(v => v.digest === t.bundle);
-  return labels[t.action] || release?.manifest.actions?.find(a => a.id === t.action)?.title || t.action;
+  return releaseActionTitle(release, t.action);
+}
+function releaseActionTitle(release, id) {
+  return labels[id] || release?.manifest.actions?.find(a => a.id === id)?.title || id;
 }
 function dateText(seconds) {
   return new Date(seconds * 1000).toLocaleString('zh-CN', {hour12: false});
@@ -464,6 +470,8 @@ function renderHostInventory() {
   if (!node) { tbl.replaceChildren(); return; }
   const reports = inventoryByNode.get(node.name);
   const ids = new Set(['pto-agent', ...state.tools.map(t => t.manifest.id), ...(reports?.keys() || [])]);
+  const releases = new Map();
+  for (const t of state.tools) if (!releases.has(t.manifest.id)) releases.set(t.manifest.id, t);
   const groups = {internal: [], external: [], unknown: []};
   for (const id of [...ids].sort()) {
     const o = reports?.get(id);
@@ -471,10 +479,35 @@ function renderHostInventory() {
     const status = o ? presence[o.presence] || '无法判定' : node.enrolled ? '等待盘点' : '未接入';
     const installation = o?.management ?
         stack(managementText(o), [o.management.reason || o.management.identity, busyReason(o)].filter(Boolean).join(' · ')) : status;
-    groups[kind].push([id, categoryNames[kind], installation, o?.installedVersion || '—',
-      o?.runningVersion || '—', o?.seen ? dateText(o.seen) : '—']);
+    const row = [id, categoryNames[kind], installation, o?.installedVersion || '—',
+      o?.runningVersion || '—', o?.seen ? dateText(o.seen) : '—'];
+    const release = releases.get(id), hint = maintenanceHint(node, release);
+    if (state.role === 'admin') {
+      if (hint && node.enrolled) {
+        const status = stack(hint, '目标 ' + targetVersion(release));
+        const open = button('查看操作', () => openHostTool(node, release));
+        open.className = 'host-tool-link';
+        open.setAttribute('aria-label', '查看 ' + node.name + ' 上 ' + id + ' 的操作');
+        status.append(open);
+        row.push(status);
+      } else row.push(hint || '—');
+    }
+    groups[kind].push(row);
   }
-  table(tbl, ['工具', '来源', '安装状态', '已安装版本', '运行版本', '最近盘点'], Object.values(groups).flat());
+  const headings = ['工具', '来源', '安装状态', '已安装版本', '运行版本', '最近盘点'];
+  if (state.role === 'admin') headings.push('最近登记版本的维护状态');
+  table(tbl, headings, Object.values(groups).flat());
+}
+function openHostTool(node, release) {
+  targetGroups.clear();
+  el('filter').value = node.name;
+  el('tool-category').value = '';
+  chosen.clear();
+  chooseTool(release);
+  chosen.set(node.name, node.registration);
+  renderToolPicker();
+  addEventListener('hashchange', () => el('operations').scrollIntoView({block: 'start'}), {once: true});
+  location.hash = 'tools';
 }
 async function renderHistory(cursors = historyCursors) {
   if (historyNavigating) return;
@@ -686,9 +719,8 @@ function chooseTool(next) {
   el('operations').hidden = !tool;
   action = null;
   fields = [];
-  el('executor-grants').hidden = true;
-  el('maintenance-grants').hidden = !next?.maintenanceDigest || state.role !== 'admin';
-  el('maintenance-grants').onclick = () => tryRun(() => reviewMaintenance(next));
+  el('executor-grants').hidden = !Object.keys(next?.manifest.systemActions || {}).length || state.role !== 'admin';
+  el('executor-grants').onclick = () => tryRun(() => editToolGrants(next));
   if (!tool) return;
   el('actions').replaceChildren();
   const all = [
@@ -715,42 +747,88 @@ function chooseTool(next) {
 function matches(n) {
   return targetGroups.matches(n) && hostMatches(n, el('filter').value);
 }
-function targetHint(n, id = action?.id) {
+function grantHint(n, release, id) {
+  const operation = release.manifest.systemActions?.[id];
+  if (!operation) return '';
+  if (state.role !== 'admin') return '需要管理员权限';
+  const grants = state.toolGrants?.[release.digest];
+  if (!grants?.actions?.[id]) return '授权信息不可用，请刷新';
+  const groups = n.groups.length ? n.groups : [''];
+  const allowed = groups.filter(g => grants.actions[id].includes(g));
+  const signed = operation === 'signed-maintenance';
+  const approved = signed && groups.some(g => grants.program.includes(g));
+  if (!allowed.length) {
+    const title = ({install: '安装', update: '更新', rollback: '回退', 'custom.adopt': '接管'})[id] || releaseActionTitle(release, id);
+    return '缺少' + (signed && !approved ? '维护程序批准和' : '') + title + '授权';
+  }
+  if (signed && !allowed.some(g => grants.program.includes(g)))
+    return approved ? '请在同一分组批准维护程序和动作' : '缺少维护程序批准';
+  return '';
+}
+function supportsAdoption(release) {
+  return release.manifest.systemActions?.['custom.adopt'] === 'signed-maintenance' &&
+      release.manifest.actions?.some(a => a.id === 'custom.adopt-check' && a.effect === 'read');
+}
+function targetHint(n, id = action?.id, release = tool) {
   if (!n.enrolled) return '未接入';
-  if (tool.manifest.systemActions?.[id] && !observation(n.name, 'pto-agent')?.executor) return '尚未上报 root 执行器';
-  if (tool.manifest.systemActions?.[id] === 'signed-maintenance' && !observation(n.name, 'pto-agent')?.signedMaintenance)
-    return '请先升级 Agent 和执行器以支持签名维护程序';
-  if (id === 'custom.adopt' && tool.manifest.systemActions?.[id] === 'signed-maintenance' &&
-      tool.manifest.actions?.some(a => a.id === 'custom.adopt-check' && a.effect === 'read') &&
-      !observation(n.name, 'pto-agent')?.adoptionReady)
-    return '请先升级 Agent 和执行器以支持接管与等待空闲';
-  const o = observation(n.name, tool.manifest.id);
-  if (tool.manifest.id === 'pto-agent' || tool.manifest.id === 'pto-executor') {
-    const component = tool.manifest.id === 'pto-executor' ? '执行器' : 'Agent';
+  const {manifest} = release, o = observation(n.name, manifest.id);
+  if (id && n.online && n.updateProxy && !n.canProxy && !platformTool(manifest.id))
+    return '当前 Agent 不支持更新代理，请先升级 Agent';
+  if (manifest.id === 'pto-agent' || manifest.id === 'pto-executor') {
+    const component = manifest.id === 'pto-executor' ? '执行器' : 'Agent';
     if (!o?.platform) return '尚未上报' + component + '版本';
     if (id && id !== 'probe') {
       if (!o.capabilities?.includes(id)) return component + '未启用托管升级';
-      if (!tool.platforms?.includes(o.platform)) return '发布包缺少 ' + o.platform + ' 程序';
+      if (!release.platforms?.includes(o.platform)) return '发布包缺少 ' + o.platform + ' 程序';
     }
   }
   if (!id || id === 'probe') return '';
-  if (id === 'custom.adopt-check' && tool.manifest.actions?.some(a => a.id === id && a.effect === 'read')) return '';
+  if (id === 'custom.adopt-check' && manifest.actions?.some(a => a.id === id && a.effect === 'read')) return '';
   if (!o) return '等待盘点';
+  if (o.presence === 'unknown') return o.management?.reason || '无法判定，请刷新盘点';
   if (id === 'install' && o.presence !== 'absent') return presence[o.presence] || '无法判定';
-  if (id === 'install') return o.capabilities && !o.capabilities.includes(id) ? o.management?.reason || '不支持此操作' : '';
-  if (o.presence !== 'present') return presence[o.presence] || '无法判定';
+  if (id !== 'install' && o.presence !== 'present') return presence[o.presence] || '无法判定';
+  const adoption = supportsAdoption(release);
+  const agent = observation(n.name, 'pto-agent'), operation = manifest.systemActions?.[id];
+  if (id === 'custom.adopt' && adoption && !agent?.adoptionReady)
+    return '请先升级 Agent 和执行器以支持接管与等待空闲';
   if (o.capabilities && !o.capabilities.includes(id)) {
     if (o.management?.reason) return o.management.reason;
-    if (o.capabilities.includes('custom.adopt')) return '请先接管已有安装';
-    if (id === 'custom.adopt' && o.management?.state === 'managed') return '已受管';
-    return '不支持此操作';
+    if (id === 'custom.adopt' && adoption) return o.management?.state === 'managed' ? '已受管' : '请先运行接管检查';
+    if (id === 'update' || id === 'rollback') {
+      if (adoption && o.capabilities.includes('custom.adopt')) return '需先接管已有安装';
+      if (!o.capabilities.includes('update') && !o.capabilities.includes('rollback')) {
+        if (adoption && !agent?.adoptionReady) return '仅盘点，接管前请升级 Agent 和执行器';
+        return adoption ? '仅盘点，请先运行接管检查' : '仅盘点，请选择支持接管的发布包';
+      }
+    }
+    return '当前安装不支持' + releaseActionTitle(release, id);
   }
-  if (id === 'custom.adopt' && o.management?.state === 'migrate') {
-    if (!o.management.destination?.trim()) return '缺少迁移目标入口，请重新检查';
-    if (o.installedVersion !== targetVersion(tool) &&
-        versionActionHint(o.installedVersion, targetVersion(tool), 'update')) return '接管迁移只能选择相同或更高版本';
+  if (id === 'custom.adopt' && adoption) {
+    if (!o.management || !['migrate', 'adopt'].includes(o.management.state)) return '请先运行接管检查';
+    if (o.management.state === 'migrate') {
+      if (!o.management.destination?.trim()) return '缺少迁移目标入口，请重新检查';
+      if (o.installedVersion !== targetVersion(release) &&
+          versionActionHint(o.installedVersion, targetVersion(release), 'update')) return '接管迁移只能选择相同或更高版本';
+    }
   }
-  return versionActionHint(o.installedVersion, targetVersion(tool), id);
+  const direction = versionActionHint(o.installedVersion, targetVersion(release), id);
+  if (direction) return direction;
+  if (operation && !agent?.executor) return '尚未上报 root 执行器';
+  if (operation === 'signed-maintenance' && !agent?.signedMaintenance)
+    return '请先升级 Agent 和执行器以支持签名维护程序';
+  return grantHint(n, release, id);
+}
+function maintenanceHint(n, release) {
+  if (state.role !== 'admin' || !release?.manifest.systemActions?.update) return '';
+  const o = observation(n.name, release.manifest.id);
+  if (o?.presence === 'absent' && release.manifest.systemActions.install)
+    return targetHint(n, 'install', release) || '可首次安装';
+  if (supportsAdoption(release) && o?.capabilities?.includes('custom.adopt')) {
+    const reason = targetHint(n, 'custom.adopt', release);
+    return reason ? '需要接管 · ' + reason : '可接管，请核对接管检查结果';
+  }
+  return targetHint(n, 'update', release) || '可更新到 ' + targetVersion(release);
 }
 function versionActionHint(installed, targetVersion, id) {
   if (id !== 'update' && id !== 'rollback') return '';
@@ -765,6 +843,34 @@ function versionActionHint(installed, targetVersion, id) {
 }
 function eligible(n) {
   return !targetHint(n);
+}
+function renderReadiness(scope) {
+  const box = el('tool-readiness');
+  box.hidden = !tool.manifest.systemActions?.update || state.role !== 'admin' ||
+      !['probe', 'update'].includes(action?.id) || !scope.length;
+  if (box.hidden) return;
+  const reasons = new Map(), ready = [];
+  for (const node of scope) {
+    if (!targetHint(node, 'update')) ready.push(node);
+    else {
+      const reason = maintenanceHint(node, tool);
+      reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    }
+  }
+  const summary = make('strong', (chosen.size ? '已选' : '当前范围') + ' ' + scope.length + ' 台，' + ready.length + ' 台可更新');
+  const detail = make('ul');
+  for (const [reason, count] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 3))
+    detail.append(make('li', count + ' 台 · ' + reason));
+  if (reasons.size > 3) detail.append(make('li', '其余原因见各主机的盘点信息'));
+  box.replaceChildren(summary, detail);
+  if (ready.length && reasons.size && action.id === 'probe') {
+    const pick = button('只选可更新的主机', () => {
+      chosen = new Map(ready.map(n => [n.name, n.registration]));
+      updateVersionButtons();
+      el('actions').querySelector('[data-action="update"]').click();
+    });
+    box.append(pick);
+  }
 }
 function updateVersionButtons() {
   const scope = state.nodes.filter(n => chosen.size ? chosen.has(n.name) : matches(n));
@@ -788,6 +894,7 @@ function updateVersionButtons() {
 }
 function selectionSummary() {
   const versionHint = updateVersionButtons();
+  renderReadiness(state.nodes.filter(n => chosen.size ? chosen.has(n.name) : matches(n)));
   const size = chosen.size;
   const hidden = state.nodes.filter(n => chosen.has(n.name) && !matches(n)).length;
   const missingField = action?.id === 'apply-config' && !fields.some(f => f.toggle.checked);
@@ -843,7 +950,8 @@ function targets() {
     const why = cb.disabled && n.enrolled ? targetHint(n) : '';
     const version = o?.installedVersion ? '已安装 ' + o.installedVersion : '';
     const busy = o?.idleBlockers?.[action?.id] || (action?.effect === 'read' && busyReason(o));
-    const hint = why || (busy ? '等待空闲 · ' + busy : o?.management?.reason);
+    const readiness = action?.id === 'probe' && n.enrolled ? maintenanceHint(n, tool) : '';
+    const hint = why || [readiness || o?.management?.reason, busy && '等待空闲 · ' + busy].filter(Boolean).join(' · ');
     label.append(cb, stack(n.name, [groupText(n), version, managementText(o), hint].filter(Boolean).join(' · ')), connectionBadge(n));
     list.append(label);
     if (focus === n.name) cb.focus({preventScroll: true});
@@ -861,9 +969,6 @@ function selectAction(a, b) {
   if (action?.id === a.id) return;
   ++previewGeneration;
   action = a;
-  const operation = tool.manifest.systemActions?.[a.id];
-  el('executor-grants').hidden = !operation || state.role !== 'admin';
-  el('executor-grants').onclick = () => tryRun(() => editExecutorGrants(tool, a, operation));
   if (a.supportsBatch === false && chosen.size > 1) chosen.clear();
   fields = [];
   el('actions').querySelectorAll('button').forEach(x => {
@@ -1123,10 +1228,9 @@ function register() {
     await finishDialog(inputs[0]);
   }));
 }
-function groupEditor(root, current, grants = false) {
+function groupEditor(root, current) {
   const selected = new Set(current);
   const names = new Set(state.nodes.flatMap(n => n.groups).concat(current).sort());
-  if (grants) names.add('');
   const field = make('fieldset'), choices = make('div'), entry = make('div'), input = make('input');
   field.className = 'group-editor';
   choices.className = 'group-choices';
@@ -1150,48 +1254,140 @@ function groupEditor(root, current, grants = false) {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); }
   };
   entry.append(input, button('添加分组', add));
-  field.append(make('legend', grants ? '允许执行的主机分组' : '所属分组（可多选）'), choices, entry);
+  field.append(make('legend', '所属分组（可多选）'), choices, entry);
   root.append(field);
   draw();
   return () => { add(); return [...selected]; };
 }
-async function editExecutorGrants(selectedTool, selectedAction, operation) {
-  const root = modal(selectedTool.manifest.id + ' · ' + selectedAction.title);
-  const summary = make('p', operation === 'signed-maintenance'
-    ? '选择可以执行此 root 动作的主机分组。分组还需批准本次使用的维护程序。'
-    : 'root 操作 · ' + operation);
-  root.append(summary);
-  await editGrantGroups(root, summary, 'executor-grants', {bundle: selectedTool.digest, action: selectedAction.id}, '保存授权');
-}
-async function reviewMaintenance(selectedTool) {
-  const root = modal('审核维护程序 · ' + selectedTool.manifest.id);
-  const summary = make('p', selectedTool.manifest.source.repository + ' · ' + selectedTool.version);
-  const digest = make('code', selectedTool.maintenanceDigest);
-  digest.className = 'ident';
-  const bundle = selectedTool.digest;
-  const download = button('下载维护程序', () => downloadFile(
-      '/api/maintenance-program?' + new URLSearchParams({bundle}), selectedTool.manifest.id + '-maintenance'));
-  root.append(summary, make('p', '维护程序 SHA-256'), digest, download,
-      make('p', '批准后，所选分组可在已授权的动作中运行这份代码。软件更新沿用相同代码时无需再次批准。清除分组可撤销批准。'));
-  await editGrantGroups(root, summary, 'maintenance-grants', {bundle, maintenanceDigest: selectedTool.maintenanceDigest}, '保存维护程序批准范围');
-}
-async function editGrantGroups(root, marker, endpoint, change, label) {
-  const current = await api(endpoint + '?' + new URLSearchParams(change));
-  if (!marker.isConnected || !el('dialog').open) return;
-  const groups = groupEditor(root, current, true);
-  const editor = root.querySelector('fieldset');
-  const save = button(label, async () => {
+function editToolGrants(release) {
+  const bundle = release.digest, expected = state.toolGrants?.[bundle];
+  if (!expected) throw Error('无法读取授权，请刷新页面');
+  const {manifest, maintenanceDigest} = release;
+  const root = modal('管理授权 · ' + manifest.id);
+  root.append(make('p', manifest.source.repository + ' · ' + release.version));
+  const columns = [];
+  if (maintenanceDigest) {
+    const program = make('div');
+    program.className = 'program-review';
+    const digest = make('code', maintenanceDigest);
+    digest.className = 'ident';
+    const download = button('下载维护程序', () => downloadFile(
+        '/api/maintenance-program?' + new URLSearchParams({bundle}), manifest.id + '-maintenance'));
+    if (release.publisher) {
+      const key = make('span', release.publisher.publicKey);
+      key.className = 'ident';
+      program.append(make('small', '签名公钥'), key);
+    }
+    program.append(make('small', '维护程序 SHA-256'), digest, download);
+    root.append(program, make('p', '请核对维护程序，在同一分组勾选程序和所需动作。程序内容不变时，后续版本可沿用批准。'));
+    columns.push({id: 'program', title: '维护程序', selected: new Set(expected.program)});
+  }
+  const order = ['install', 'update', 'rollback', 'custom.adopt'];
+  const ids = [...new Set([...order.filter(id => manifest.systemActions[id]), ...Object.keys(manifest.systemActions)])];
+  for (const id of ids) {
+    const operation = manifest.systemActions[id];
+    columns.push({id, title: releaseActionTitle(release, id), operation, selected: new Set(expected.actions[id])});
+  }
+  const editor = make('fieldset'), scroll = make('div'), matrix = make('table');
+  editor.className = 'group-editor grant-editor';
+  scroll.className = 'scroll';
+  matrix.setAttribute('aria-label', '分组授权');
+  const head = matrix.createTHead().insertRow();
+  head.append(make('th', '主机分组'));
+  for (const col of columns) {
+    const th = make('th', col.title);
+    if (col.operation) {
+      th.append(make('small', col.id));
+      th.title = col.operation;
+    }
+    th.scope = 'col';
+    head.append(th);
+  }
+  const body = matrix.createTBody();
+  const warning = make('p');
+  warning.setAttribute('role', 'status');
+  warning.className = 'grant-warning';
+  function checkApprovals() {
+    const missing = new Set();
+    for (const row of body.rows) {
+      const approved = row.querySelector('[data-grant="program"]')?.checked;
+      columns.forEach((col, index) => {
+        if (col.operation !== 'signed-maintenance') return;
+        const cell = row.cells[index + 1];
+        const pending = cell.querySelector('input').checked && !approved;
+        cell.classList.toggle('pending-approval', pending);
+        if (pending) missing.add(row.cells[0].textContent);
+      });
+    }
+    warning.textContent = missing.size ? [...missing].join('、') + ' 尚未批准维护程序，标记的动作在这些分组中暂不能执行。' : '';
+  }
+  function appendGroup(name) {
+    const row = body.insertRow();
+    const label = name || '未分组';
+    const th = make('th', label);
+    th.scope = 'row';
+    row.append(th);
+    for (const col of columns) {
+      const cb = make('input');
+      cb.type = 'checkbox';
+      cb.value = name;
+      cb.dataset.grant = col.id;
+      cb.setAttribute('aria-label', label + ' · ' + col.title);
+      cb.checked = col.selected.has(name);
+      cb.onchange = () => {
+        if (cb.checked) col.selected.add(name);
+        else col.selected.delete(name);
+        checkApprovals();
+      };
+      const cell = row.insertCell(), labelText = make('label');
+      labelText.append(cb, make('span', col.title));
+      cell.append(labelText);
+    }
+    return row;
+  }
+  const names = new Set(state.nodes.flatMap(n => n.groups).concat(columns.flatMap(c => [...c.selected])).sort());
+  names.add('');
+  for (const name of names) appendGroup(name);
+  checkApprovals();
+  scroll.append(matrix);
+  const entry = make('div'), input = make('input');
+  entry.className = 'group-entry';
+  input.placeholder = '新分组名称';
+  input.setAttribute('aria-label', input.placeholder);
+  function add() {
+    const name = input.value.trim();
+    if (!name) return;
+    if (names.has(name)) throw Error('已列出该分组，请直接勾选需要的权限');
+    names.add(name);
+    input.value = '';
+    appendGroup(name).querySelector('input').focus();
+  }
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); tryRun(add); }
+  };
+  entry.append(input, button('添加分组', add));
+  editor.append(make('legend', '允许执行的 root 操作'), scroll, warning, entry);
+  const save = button('保存授权', async () => {
     if (save.disabled) return;
-    const requested = groups();
+    if (input.value.trim()) throw Error('请先添加分组并勾选权限，或清空新分组名称');
+    const groups = {program: [], actions: {}};
+    for (const col of columns) {
+      if (col.operation) groups.actions[col.id] = [...col.selected];
+      else groups.program = [...col.selected];
+    }
     editor.disabled = save.disabled = true;
     try {
-      await api(endpoint, {...change, expectedGroups: current, groups: requested});
+      await api('tool-grants', {bundle, maintenanceDigest, expected, groups});
       await finishDialog(save);
     } finally {
       editor.disabled = save.disabled = false;
     }
   });
-  root.append(save);
+  save.className = 'primary';
+  const footer = make('div');
+  footer.className = 'grant-footer';
+  footer.append(make('small', '授权覆盖组内所有主机，包括以后加入的主机。取消勾选并保存即可撤销。'), save);
+  root.append(editor, footer);
 }
 function confirmNodeRemoval(node) {
   const root = modal('删除节点 · ' + node.name);

@@ -114,12 +114,12 @@ func (scopes executorScopes) check(tx *sql.Tx, t p.Task) error {
 		return executorDenied(fmt.Sprintf("%s 所属分组尚未获准执行 %s 的 root 动作 %s", t.Node, t.Tool, t.Action))
 	}
 	if scopes.operation == p.SignedMaintenance && (scopes.program == "" || !programAllowed) {
-		return executorDenied(fmt.Sprintf("%s 的动作授权分组尚未批准 %s 的这份维护代码，请在「审核维护程序」中核对", t.Node, t.Tool))
+		return executorDenied(fmt.Sprintf("%s 的动作授权分组尚未批准 %s 的这份维护代码，请在「管理授权」中核对", t.Node, t.Tool))
 	}
 	return nil
 }
 
-var errGrantsChanged = errors.New("分组授权已被修改，请重新打开放行设置")
+var errGrantsChanged = errors.New("分组授权已被修改，请刷新后重新打开「管理授权」")
 
 func (s *Store) executorGroups(in grantChange, write, program bool) ([]string, error) {
 	tx, err := s.db.Begin()
@@ -131,6 +131,14 @@ func (s *Store) executorGroups(in grantChange, write, program bool) ([]string, e
 	if err != nil {
 		return nil, err
 	}
+	groups, err := s.syncExecutorGroups(tx, tool, in, write, program)
+	if err != nil {
+		return nil, err
+	}
+	return groups, tx.Commit()
+}
+
+func (s *Store) syncExecutorGroups(tx *sql.Tx, tool p.Tool, in grantChange, write, program bool) ([]string, error) {
 	var scope string
 	if program {
 		if write && (in.MaintenanceDigest == "" || in.MaintenanceDigest != tool.MaintenanceDigest) {
@@ -172,7 +180,11 @@ func (s *Store) executorGroups(in grantChange, write, program bool) ([]string, e
 		return nil, errGrantsChanged
 	}
 	slices.Sort(in.Groups)
-	groups = slices.Compact(in.Groups)
+	next := slices.Compact(in.Groups)
+	if slices.Equal(groups, next) {
+		return groups, nil
+	}
+	groups = next
 	if _, err = tx.Exec("DELETE FROM executor_grants WHERE scope=?", scope); err != nil {
 		return nil, err
 	}
@@ -184,7 +196,115 @@ func (s *Store) executorGroups(in grantChange, write, program bool) ([]string, e
 			return nil, err
 		}
 	}
-	return groups, tx.Commit()
+	return groups, nil
+}
+
+type toolGrants struct {
+	Program []string            `json:"program"`
+	Actions map[string][]string `json:"actions"`
+}
+
+type toolGrantChange struct {
+	Bundle            string     `json:"bundle"`
+	MaintenanceDigest string     `json:"maintenanceDigest"`
+	Expected          toolGrants `json:"expected"`
+	Groups            toolGrants `json:"groups"`
+}
+
+// Resolve all visible releases from a single snapshot. Never expose the raw
+// scope IDs or return grant information to viewers.
+func (s *Store) grantsForTools(tools []p.Tool) (map[string]toolGrants, error) {
+	rows, err := s.db.Query("SELECT scope,group_name FROM executor_grants ORDER BY scope,group_name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byScope := make(map[string][]string)
+	for rows.Next() {
+		var scope, group string
+		if err := rows.Scan(&scope, &group); err != nil {
+			return nil, err
+		}
+		byScope[scope] = append(byScope[scope], group)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	groups := func(scope string) []string {
+		if scope != "" && byScope[scope] != nil {
+			return byScope[scope]
+		}
+		return []string{}
+	}
+	result := make(map[string]toolGrants)
+	for _, tool := range tools {
+		if len(tool.Manifest.SystemActions) == 0 {
+			continue
+		}
+		g := toolGrants{Program: groups(s.maintenanceScope(tool)), Actions: make(map[string][]string)}
+		for id := range tool.Manifest.SystemActions {
+			g.Actions[id] = groups(s.grantScope(tool, id))
+		}
+		result[tool.Digest] = g
+	}
+	return result, nil
+}
+
+// Compare the entire editor snapshot and apply all changes atomically. A
+// concurrently revoked permission must never be restored by a stale dialog.
+func (s *Store) setToolGrants(in toolGrantChange) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	tool, err := registeredTool(tx, in.Bundle)
+	if err != nil {
+		return err
+	}
+	actions := tool.Manifest.SystemActions
+	if len(actions) == 0 || len(in.Expected.Actions) != len(actions) || len(in.Groups.Actions) != len(actions) ||
+		in.Expected.Program == nil || in.Groups.Program == nil {
+		return errors.New("请提交所选版本的完整授权设置")
+	}
+	if tool.MaintenanceDigest != "" {
+		_, err = s.syncExecutorGroups(tx, tool, grantChange{MaintenanceDigest: in.MaintenanceDigest,
+			Expected: in.Expected.Program, Groups: in.Groups.Program}, true, true)
+		if err != nil {
+			return err
+		}
+	} else if in.MaintenanceDigest != "" || len(in.Expected.Program)+len(in.Groups.Program) != 0 {
+		return errors.New("该版本没有可审核的签名维护程序")
+	}
+	for id := range actions {
+		_, err = s.syncExecutorGroups(tx, tool, grantChange{Action: id,
+			Expected: in.Expected.Actions[id], Groups: in.Groups.Actions[id]}, true, false)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Server) saveToolGrants(w http.ResponseWriter, r *http.Request, admin bool) {
+	if !admin {
+		http.Error(w, "administrator required", http.StatusForbidden)
+		return
+	}
+	var in toolGrantChange
+	if err := decode(w, r, &in, 1<<20); err != nil {
+		problem(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Store.setToolGrants(in); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, errGrantsChanged) {
+			code = http.StatusConflict
+		}
+		problem(w, code, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) executorGrants(w http.ResponseWriter, r *http.Request, admin bool) {

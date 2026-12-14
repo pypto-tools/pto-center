@@ -177,11 +177,14 @@ else:
 		d := startBrowser(t, chrome)
 		d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
 		d.submitLogin("admin", "test-admin")
-		d.wait(`document.querySelector('#maintenance-grants')?.hidden === false`)
-		d.eval(`document.querySelector('#maintenance-grants').click();true`)
+		d.wait(`document.querySelector('#executor-grants')?.hidden === false && document.querySelector('#actions [data-action=update]').disabled &&
+			document.querySelector('#targets').textContent.includes('缺少维护程序批准')`)
+		d.eval(`document.querySelector('#executor-grants').click();true`)
 		d.wait(`document.querySelector('#dialog code')?.textContent === ` + strconv.Quote(first.MaintenanceDigest) + ` && !!document.querySelector('#dialog fieldset')`)
-		d.eval(`const dlg=document.querySelector('#dialog');const group=[...dlg.querySelectorAll('label')].find(e=>e.textContent.trim()==='test');group.querySelector('input').click();[...dlg.querySelectorAll('button')].find(e=>e.textContent==='保存维护程序批准范围').click();true`)
-		d.wait(`!document.querySelector('#dialog').open`)
+		d.eval(`const dlg=document.querySelector('#dialog'), grant=id=>dlg.querySelector('[data-grant="'+id+'"][value="test"]'); true`)
+		d.wait(`grant('install').checked && ['program','update','rollback','custom.note'].every(id=>!grant(id).checked)`)
+		d.eval(`grant('program').click(); dlg.querySelector('button.primary').click();true`)
+		d.wait(`!dlg.open && document.querySelector('#targets').textContent.includes('可首次安装')`)
 	} else {
 		review(first, []string{}, []string{"test"})
 	}

@@ -210,14 +210,18 @@ func TestBrowserNodeExecutorGrants(t *testing.T) {
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
 	d.submitLogin("admin", "test-admin")
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && document.querySelectorAll('#actions button').length >= 2`)
-	d.eval(`[...document.querySelectorAll('#actions button')].find(b=>b.textContent==='重启队列').click(); document.querySelector('#executor-grants').click(); true`)
+	d.wait(`!document.querySelector('#executor-grants').hidden && document.querySelector('#actions .chosen').dataset.action === 'probe'`)
+	d.eval(`document.querySelector('#executor-grants').click(); true`)
 	d.wait(`document.querySelector('dialog').open && !!document.querySelector('.group-editor input[type=checkbox]')`)
 	d.eval(`const fetchGrants = window.fetch.bind(window); window.fetch = (path, options) => {
-		if (String(path).includes('executor-grants') && options?.method === 'POST' && !window.rejectGrantSave)
+		if (String(path).includes('tool-grants') && options?.method === 'POST' && !window.rejectGrantSave)
 			return new Promise((_, reject) => { window.rejectGrantSave = () => reject(Error('test retry')); });
 		return fetchGrants(path, options);
 	}; true`)
 	d.eval(`document.querySelector('.group-editor input[type=checkbox][value=""]').click(); document.querySelector('.group-entry input').value='CI';
+		document.querySelector('.group-entry button').click(); true`)
+	d.wait(`document.querySelector('.group-editor input[value="CI"]')?.checked === false`)
+	d.eval(`document.querySelector('.group-editor input[value="CI"]').click();
 		[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='保存授权').click(); true`)
 	d.wait(`document.querySelector('.group-editor').disabled && [...document.querySelectorAll('dialog button')].find(b=>b.textContent==='保存授权').disabled`)
 	d.eval(`window.rejectGrantSave(); true`)

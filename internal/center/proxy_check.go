@@ -12,6 +12,7 @@ import (
 
 type nodePeer struct {
 	registration int64
+	proxy        bool // update proxy support is independent of proxy diagnostics
 	cancel       context.CancelFunc
 	wake         chan struct{}
 	done         chan struct{}
