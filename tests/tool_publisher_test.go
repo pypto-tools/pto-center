@@ -155,7 +155,7 @@ func TestBrowserToolPublisherToAgent(t *testing.T) {
 	}
 	attachment.Store(asset)
 	d.eval(`clickButton("验证 GitHub 发布"); true`)
-	d.wait(`document.querySelector('#publisher-list').innerText.includes('签名已验证') && document.querySelector('#tool').value !== ''`)
+	d.wait(`document.querySelector('#publisher-list').innerText.includes('签名已验证') && !!document.querySelector('#tool-list select')?.value`)
 	state, err := l.store.State()
 	if err != nil {
 		t.Fatal(err)

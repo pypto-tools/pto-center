@@ -203,7 +203,7 @@ func TestBrowserWebLogin(t *testing.T) {
 	defer ui.Close()
 	d := startBrowser(t, chrome)
 	d.call("Page.navigate", map[string]any{"url": ui.URL + "/#tools"})
-	d.wait(`location.pathname === '/login' && !!document.getElementById('login-form') && !document.getElementById('tool')`)
+	d.wait(`location.pathname === '/login' && !!document.getElementById('login-form') && !document.getElementById('tool-list')`)
 	d.wait(`document.querySelector('link[rel=icon]')?.href === document.querySelector('.brand-mark')?.src &&
 		document.querySelector('.brand-mark').naturalWidth > 0`)
 	d.submitLogin("admin", "incorrect")
@@ -214,7 +214,7 @@ func TestBrowserWebLogin(t *testing.T) {
 	d.call("Page.reload", map[string]any{})
 	d.wait(`document.querySelector('#role')?.textContent === '只读用户'`)
 	d.eval(`document.querySelector('#logout').click(); true`)
-	d.wait(`location.pathname === '/login' && !!document.querySelector('#login-form') && !document.querySelector('#tool')`)
+	d.wait(`location.pathname === '/login' && !!document.querySelector('#login-form') && !document.querySelector('#tool-list')`)
 	d.call("Page.reload", map[string]any{})
 	d.submitLogin("admin", "test-admin")
 	d.wait(`document.querySelector('#role')?.textContent === '管理员' && !document.querySelector('#new-publisher').hidden`)
@@ -241,7 +241,7 @@ func TestBrowserVersionActions(t *testing.T) {
 	d.wait(`!!document.querySelector('#actions [data-action=probe]')`)
 	d.eval(`const op = id => document.querySelector('#actions [data-action="' + id + '"]');
 		const node = id => document.querySelector('#targets [data-target="' + id + '"]');
-		const release = digest => {const s = document.querySelector('#tool'); s.value=digest; s.dispatchEvent(new Event('change'));};
+		const release = digest => {const s = document.querySelector('#tool-list select'); s.value=digest; s.dispatchEvent(new Event('change'));};
 		const allowed = (up, down) => op('update').disabled === !up && op('rollback').disabled === !down; true`)
 	d.eval(fmt.Sprintf(`release(%q); true`, middle.Digest))
 	d.wait(`allowed(true, true)`)
@@ -263,7 +263,7 @@ func TestBrowserVersionActions(t *testing.T) {
 	d.wait(`document.querySelector('#dialog[open]')?.innerText.includes('回退版本')`)
 	d.eval(`document.querySelector('#close').click(); const category = document.querySelector('#tool-category');
 		category.value='external'; category.dispatchEvent(new Event('change')); true`)
-	d.wait(`document.querySelector('#operations').hidden && document.querySelector('#tool').disabled &&
+	d.wait(`document.querySelector('#operations').hidden && !document.querySelector('#tool-list select') &&
 		!document.querySelector('#tool-empty').hidden && document.querySelector('#tool-empty').textContent.includes('外部工具')`)
 }
 
@@ -427,18 +427,52 @@ func TestBrowserManagedServiceInventory(t *testing.T) {
 	d.eval(`document.querySelector('#close').click();
 		const pick = (id, value) => { const s = document.getElementById(id); s.value = value; s.dispatchEvent(new Event('change')); };
 		const groups = id => [...document.getElementById(id).querySelectorAll('optgroup')].map(g => g.label).join(',');
-		pick('map-view','versions'); pick('map-tool-category','external'); true`)
-	d.wait(`groups('map-release') === '外部工具' && document.querySelector('#map-release').options.length === 2`)
+		pick('map-view','versions'); true`)
+	d.wait(`groups('map-tool') === '内部工具,外部工具' && document.querySelector('#map-tool').length === 3`)
+	d.eval(`pick('map-tool','codex-cli'); true`)
+	d.wait(fmt.Sprintf(`document.querySelector('#map-release').value === %q && document.querySelector('#map-release').length === 2`, latest.Digest))
+	d.eval(`pick('map-tool-category','external'); true`)
+	d.wait(`groups('map-tool') === '外部工具' && document.querySelector('#map-tool').length === 1 &&
+		[...document.querySelector('#map-release').options].map(o => o.text).join(',') === 'v2,v1'`)
 	d.eval(fmt.Sprintf(`pick('map-release', %q); true`, third.Digest))
 	d.wait(`document.querySelector('[data-name="worker"] .node-id')?.innerText.includes('已运行 v1')`)
 	d.eval(`document.querySelector('nav a[href="#tools"]').click(); true`)
-	d.wait(`!document.querySelector('#tools').hidden && groups('tool') === '内部工具,外部工具'`)
-	d.eval(fmt.Sprintf(`pick('tool-category','external'); pick('tool', %q); window.heldOption=document.querySelector('#tool').selectedOptions[0];
-		document.querySelector('#refresh').onclick().then(() => { window.refreshed=true; }); true`, latest.Digest))
-	d.wait(`window.refreshed && groups('tool') === '外部工具' && document.querySelector('#tool').options.length === 2 &&
-		document.querySelector('#tool').selectedOptions[0] === heldOption`)
+	d.wait(`!document.querySelector('#tools').hidden && document.querySelector('#tool-list').children.length === 3`)
+	d.eval(`const row = id => document.querySelector('#tool-list [data-tool="' + id + '"]');
+		const versions = id => row(id).querySelector('select');
+		const active = () => document.querySelector('#tool-list input:checked')?.value;
+		const codex = versions('codex-cli'); true`)
+	d.wait(fmt.Sprintf(`versions('app-a').length === 1 && versions('app-b').length === 1 &&
+		codex.length === 2 && codex.options[0].value === %q && codex.options[1].value === %q`, latest.Digest, third.Digest))
+	d.eval(`document.querySelector('#targets [data-target="worker"]').click(); true`)
+	d.wait(`document.querySelector('#targets [data-target="worker"]').checked`)
+	d.eval(`codex.selectedIndex = 1; codex.dispatchEvent(new Event('change')); true`)
+	d.wait(`active() === 'codex-cli' && document.querySelector('#tool-current').textContent === 'codex-cli · v1' &&
+		!document.querySelector('#targets :checked')`)
+	d.eval(`pick('tool-category','external'); const heldOption = codex.selectedOptions[0];
+		document.querySelector('#refresh').onclick().then(() => { window.refreshed=true; }); true`)
+	d.wait(`window.refreshed && document.querySelector('#tool-list').children.length === 1 &&
+		versions('codex-cli').selectedOptions[0] === heldOption && heldOption.text === 'v1'`)
 	d.eval(`pick('tool-category','internal'); true`)
-	d.wait(`groups('tool') === '内部工具' && [...document.querySelector('#tool').options].every(o => !o.textContent.includes('codex-cli'))`)
+	d.wait(`!row('codex-cli') && document.querySelector('#tool-list').children.length === 2 && active() === 'app-a'`)
+	d.eval(`pick('tool-category',''); row('codex-cli').querySelector('label').click(); true`)
+	d.wait(fmt.Sprintf(`active() === 'codex-cli' && versions('codex-cli').value === %q &&
+		document.querySelector('#tool-current').textContent === 'codex-cli · v1'`, third.Digest))
+	// New packaging revisions must not silently replace the operator's selected release.
+	l.cliBundleFrom("codex-cli", "v2.0.0+pto.1", true, "pypto-tools/pto-external-tools")
+	l.cliBundleFrom("codex-cli", "v2.0.0+pto.2", true, "pypto-tools/pto-external-tools")
+	d.eval(`document.querySelector('#refresh').click(); true`)
+	d.wait(fmt.Sprintf(`document.querySelector('#tool-list').children.length === 3 && active() === 'codex-cli' &&
+		versions('codex-cli').value === %q && [...versions('codex-cli').options].map(o => o.text).join(',') === 'v2.0.0+pto.2,v2.0.0+pto.1,v2,v1'`, third.Digest))
+	// An older release may predate a change of publisher. Classify each version by its own manifest.
+	l.cliBundle("codex-cli", "v3", true)
+	d.eval(`document.querySelector('#refresh').click(); true`)
+	d.wait(`document.querySelector('#tool-list').children.length === 3 && row('codex-cli').innerText.includes('多种来源') &&
+		versions('codex-cli').options[0].text === 'v3 · 内部工具' && versions('codex-cli').selectedOptions[0].text === 'v1 · 外部工具'`)
+	d.eval(`pick('tool-category','internal'); true`)
+	d.wait(`versions('codex-cli').length === 1 && versions('codex-cli').selectedOptions[0].text === 'v3'`)
+	d.eval(`pick('tool-category','external'); true`)
+	d.wait(`versions('codex-cli').length === 4 && versions('codex-cli').selectedOptions[0].text === 'v1'`)
 }
 
 func checkTopologyLinks(d *devTools) {
@@ -621,7 +655,9 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.wait(`document.querySelector('[data-name="node-a"] .node-id').innerText.includes('已运行 v1') &&
 		document.querySelector('#view-summary').textContent.includes('2 台')`)
 	d.eval(`switchView('rollouts');document.querySelector('#round-new').click();true`)
-	d.wait(`document.querySelector('dialog').open && document.querySelector('#dialog-body').querySelectorAll('select').length===3`)
+	d.wait(fmt.Sprintf(`document.querySelector('dialog').open && document.querySelectorAll('#dialog-body select').length === 4 &&
+		document.querySelectorAll('#dialog-body select')[0].value === 'demo-service' &&
+		document.querySelectorAll('#dialog-body select')[1].value === %q`, v.Digest))
 	d.eval(`const dialogBtn=prefix=>[...document.querySelectorAll('#dialog-body button')].find(b=>b.textContent.startsWith(prefix));
 		dialogBtn('预览第一批').click();true`)
 	d.wait(`document.querySelector('#dialog-title').textContent==='确认第一批更新' &&
@@ -754,15 +790,17 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	d.wait("window.historyCalls===4 && document.querySelector('#history-table').innerText.includes('history-201') && !document.querySelector('#older').disabled")
 
 	l.cliBundle("demo-info", "v1", true)
+	l.cliBundle("demo-info", "v2", true)
 	d.eval(`window.fetch=window.realFetch;delete document.hidden;location.hash='hosts';document.querySelector('#refresh').click();true`)
 	d.wait(`state.tools.some(t=>t.manifest.id==='demo-info') && !!document.querySelector('button[aria-label="在 node-a 上运行工作流"]')`)
 	d.eval(`document.querySelector('button[aria-label="在 node-a 上运行工作流"]').click();true`)
 	d.wait(`location.hash==='#workflows' && !document.querySelector('#wf-new').hidden`)
 	d.eval(`document.querySelector('#wf-new').click();document.querySelector('#wf-name').value='向服务器配置';
 	  const wfButton=text=>[...document.querySelectorAll('#dialog-body button')].find(b=>b.textContent===text);
-	  const setStep=(i,id)=>{const s=document.querySelectorAll('.wf-edit-row > select')[i];
-	    s.value=state.tools.find(t=>t.manifest.id===id).digest;s.dispatchEvent(new Event('change'));};
-	  setStep(0,'demo-info');wfButton('添加步骤').click();setStep(1,'demo-service');
+	  const stepSelects=i=>document.querySelectorAll('.wf-edit-row')[i].querySelectorAll('select');
+	  const setStep=(i,id)=>{const s=stepSelects(i)[0];s.value=id;s.dispatchEvent(new Event('change'));};
+	  setStep(0,'demo-info');stepSelects(0)[1].selectedIndex=1;stepSelects(0)[1].dispatchEvent(new Event('change'));
+	  wfButton('添加步骤').click();setStep(1,'demo-service');
 	  const wfField=document.querySelector('.wf-step-config input[aria-label="最大并发数"]');
 	  wfField.value='12';wfField.dispatchEvent(new Event('input'));
 	  document.querySelectorAll('.wf-edit-row')[1].querySelector('button').click();wfButton('保存模板').click();true`)
@@ -789,7 +827,9 @@ func TestBrowserBatchConfiguration(t *testing.T) {
 	  ['环境检查', '执行安装', '安装验收'].every(phase => [...list.children].some(row =>
 	    row.textContent.includes(phase) && row.querySelector('.badge').textContent === '成功')))`)
 	d.eval(`document.querySelector('#wf-edit').click();true`)
-	d.wait(`document.querySelector('.wf-step-config input[aria-label="最大并发数"]').value==='12' &&
+	d.wait(`stepSelects(0)[0].value === 'demo-service' && stepSelects(0)[1].length === 1 &&
+	  stepSelects(1)[0].value === 'demo-info' && stepSelects(1)[1].length === 2 && stepSelects(1)[1].selectedOptions[0].text === 'v1' &&
+	  document.querySelector('.wf-step-config input[aria-label="最大并发数"]').value==='12' &&
 	  document.querySelector('.wf-step-config input[aria-label="最大并发数"]').closest('.field').querySelector('input[type=checkbox]').checked`)
 
 	// A real preflight failure remains visible after a fresh load of both views.

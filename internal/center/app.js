@@ -87,7 +87,7 @@ function busyReason(o) {
 let state, tool, action, chosen = new Map(), fields = [];
 const inventoryByNode = new Map();
 const toolRepositories = new Map();
-const categoryNames = {internal: '内部工具', external: '外部工具', unknown: '来源未登记'};
+const categoryNames = {internal: '内部工具', external: '外部工具', mixed: '多种来源', unknown: '来源未登记'};
 let inventoryHost = '';
 let previewGeneration = 0, historyRequest = 0, historyEnd = 0, refreshRequest = 0;
 let historyCursors = [0], historyMore = false, historyNavigating = false;
@@ -217,14 +217,36 @@ function selectOptions(select, entries, preferred = select.value) {
   if (select.value !== next) select.value = next;
   select.disabled = !entries.length;
 }
-function selectToolReleases(select, releases, preferred = select.value, category = '') {
-  const groups = {internal: [], external: [], unknown: []};
+function toolReleaseGroups(releases, category = '') {
+  const tools = new Map(), order = Object.keys(categoryNames);
   for (const t of releases) {
-    const kind = toolCategory(t.manifest.source?.repository);
-    if (!category || category === kind)
-      groups[kind].push([t.digest, t.manifest.id + ' · ' + t.version, categoryNames[kind]]);
+    const id = t.manifest.id, kind = toolCategory(t.manifest.source?.repository);
+    if (category && category !== kind) continue;
+    if (!tools.has(id)) tools.set(id, {id, kind, releases: []});
+    const group = tools.get(id);
+    if (group.kind !== kind) group.kind = 'mixed';
+    group.releases.push(t);
   }
-  selectOptions(select, Object.values(groups).flat(), preferred);
+  // Keep tool positions stable as versions arrive, and preserve registration order within each tool.
+  return [...tools.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.id.localeCompare(b.id));
+}
+function selectVersions(select, group, preferred) {
+  const entries = group?.releases.map(t => {
+    const source = group.kind === 'mixed' ? ' · ' + categoryNames[toolCategory(t.manifest.source?.repository)] : '';
+    return [t.digest, t.version + source];
+  });
+  selectOptions(select, entries || [], preferred);
+}
+function selectToolReleases(names, versions, releases, preferred = versions.value, category = '') {
+  const groups = toolReleaseGroups(releases, category);
+  const selected = groups.find(g => g.releases.some(t => t.digest === preferred)) ||
+      groups.find(g => g.id === names.value) || groups[0];
+  selectOptions(names, groups.map(g => [g.id, g.id, categoryNames[g.kind]]), selected?.id);
+  selectVersions(versions, selected, preferred);
+  names.onchange = () => {
+    selectVersions(versions, groups.find(g => g.id === names.value));
+    versions.dispatchEvent(new Event('change'));
+  };
 }
 function stack(first, second) {
   const box = make('div');
@@ -563,11 +585,48 @@ async function refresh() {
   if (!el('workflows').hidden) await workflowPage.refresh();
   if (request === refreshRequest) pollError = '';
 }
+const pickedVersions = new Map();
+function toolRow(id) {
+  const row = make('div'), label = make('label'), radio = make('input'), versions = make('select');
+  row.className = 'tool-row';
+  row.dataset.tool = id;
+  radio.type = 'radio';
+  radio.name = 'active-tool';
+  radio.value = id;
+  label.append(radio, make('strong', id), make('small'));
+  versions.setAttribute('aria-label', id + ' 的发布版本');
+  function activate() {
+    radio.checked = true;
+    pickedVersions.set(id, versions.value);
+    if (tool?.digest !== versions.value) chooseTool(state.tools.find(t => t.digest === versions.value));
+  }
+  radio.onchange = versions.onchange = versions.onclick = activate;
+  row.append(label, versions);
+  return row;
+}
 function renderToolPicker() {
-  const select = el('tool'), category = el('tool-category').value;
-  selectToolReleases(select, state.tools, select.value, category);
+  const list = el('tool-list'), category = el('tool-category').value;
+  const groups = toolReleaseGroups(state.tools, category);
+  const selected = groups.find(g => g.id === tool?.manifest.id) || groups[0];
+  const rows = new Map([...list.children].map(row => [row.dataset.tool, row]));
+  let digest;
+  groups.forEach((group, i) => {
+    const {id, kind, releases} = group;
+    const row = rows.get(id) || toolRow(id);
+    rows.delete(id);
+    if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
+    row.querySelector('small').textContent = categoryNames[kind] + ' · ' + releases.length + ' 个版本';
+    const versions = row.querySelector('select');
+    const current = releases.some(t => t.digest === tool?.digest) ? tool.digest : pickedVersions.get(id) || '';
+    selectVersions(versions, group, current);
+    row.querySelector('input').checked = group === selected;
+    if (group === selected) digest = versions.value;
+  });
+  for (const row of rows.values()) row.remove();
+  el('tool-count').textContent = groups.length + ' 个工具';
   el('tool-empty').textContent = category ? '尚无已注册的' + categoryNames[category] + '发布包' : '尚无已注册的工具发布包';
-  if (tool?.digest !== select.value) chooseTool();
+  el('tool-empty').hidden = !!selected;
+  if (tool?.digest !== digest) chooseTool(state.tools.find(t => t.digest === digest));
   else targets();
 }
 let centerRequest, centerSending = false;
@@ -619,13 +678,11 @@ async function switchCenter(action, report) {
     renderCenterUpdate();
   }
 }
-function chooseTool() {
+function chooseTool(next) {
   ++previewGeneration;
-  const next = state.tools.find(t => t.digest === el('tool').value);
   if (next?.manifest.id !== tool?.manifest.id) chosen.clear();
   tool = next;
-  el('tool-empty').hidden = !!tool;
-  el('tool').disabled = !tool;
+  el('tool-current').textContent = tool ? tool.manifest.id + ' · ' + tool.version : '';
   el('operations').hidden = !tool;
   action = null;
   fields = [];
@@ -1325,7 +1382,6 @@ el('dialog').addEventListener('close', () => {
 el('dialog').addEventListener('input', () => notices.clear(el('dialog-notice')));
 el('new-publisher').onclick = () => publisherPage.open();
 el('preview').onclick = () => tryRun(preview);
-el('tool').onchange = chooseTool;
 el('tool-category').onchange = () => { if (state) renderToolPicker(); };
 el('filter').oninput = targets;
 el('all').onclick = () => {

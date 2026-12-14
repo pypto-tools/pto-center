@@ -46,7 +46,8 @@ function showRolloutReceipt(r, m) {
   root.append(fields);
 }
 function createFleetViews(redraw) {
-  const view = el('map-view'), releases = el('map-release'), category = el('map-tool-category'), rounds = el('map-round');
+  const view = el('map-view'), names = el('map-tool'), releases = el('map-release');
+  const category = el('map-tool-category'), rounds = el('map-round');
   const remaining = el('round-remaining'), summary = el('view-summary');
   const initial = new URL(location.href).searchParams.get('view');
   if (initial === 'versions' || initial === 'rollouts') view.value = initial;
@@ -70,16 +71,15 @@ function createFleetViews(redraw) {
     lastMode = mode;
     const versions = mode === 'versions', staging = mode === 'rollouts';
     el('view-controls').hidden = mode === 'connections';
-    category.hidden = releases.hidden = !versions;
+    category.hidden = names.hidden = releases.hidden = !versions;
     rounds.hidden = !staging || !next.rollouts?.length;
     el('round-new').hidden = !staging || next.role !== 'admin';
     if (!staging) clearRound();
     if (mode === 'connections') { if (switched) redraw(); return; }
     if (versions) {
-      selectToolReleases(releases, next.tools, releases.value, category.value);
+      selectToolReleases(names, releases, next.tools, releases.value, category.value);
       release = next.tools.find(t => t.digest === releases.value);
       const target = release && targetVersion(release);
-      releases.disabled = !release;
       const confirmed = release && next.nodes.filter(n => {
         const o = observation(n.name, release.manifest.id);
         return n.enrolled && o?.presence === 'present' && o.installedVersion === target && o.runningVersion === target;
@@ -174,8 +174,8 @@ function createFleetViews(redraw) {
       return select;
     }
     const groupOptions = groups.map(g => [g, g]);
-    const bundle = field('工具和目标版本'), first = field('第一批分组'), next = field('第二批分组');
-    selectToolReleases(bundle, tools, releases.value);
+    const tool = field('工具'), bundle = field('目标版本'), first = field('第一批分组'), next = field('第二批分组');
+    selectToolReleases(tool, bundle, tools, releases.value);
     selectOptions(first, groupOptions, groups.includes('CI') ? 'CI' : groups[0]);
     selectOptions(next, groupOptions, groups.includes('User') && first.value !== 'User' ? 'User' : groups.find(g => g !== first.value));
     const submit = button('预览第一批', () => previewStep({bundle:bundle.value, firstGroup:first.value, nextGroup:next.value}));

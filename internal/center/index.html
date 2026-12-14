@@ -78,7 +78,8 @@
             <select id="map-tool-category" class="map-select" aria-label="按工具来源筛选" hidden>
               <option value="">全部工具</option><option value="internal">内部工具</option><option value="external">外部工具</option>
             </select>
-            <select id="map-release" class="map-select" aria-label="工具和目标版本" hidden></select>
+            <select id="map-tool" class="map-select" aria-label="工具" hidden></select>
+            <select id="map-release" class="map-select" aria-label="目标版本" hidden></select>
             <select id="map-round" class="map-select" aria-label="发布轮次" hidden></select>
             <button id="round-new" type="button" hidden>新建轮次</button>
             <button id="round-remaining" type="button" hidden>查看剩余主机</button>
@@ -151,21 +152,17 @@
             <span id="center-result" role="status"></span>
           </div>
         </div>
-        <div class="panel" id="tool-publishers">
-          <div class="panel-head"><h2>工具发布密钥</h2>
-            <div class="panel-actions"><button type="button" id="download-workflow">下载发布工作流</button>
-              <button type="button" id="new-publisher" class="admin" hidden>接入工具</button></div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="tool-list-title">工具列表 <span class="count" id="tool-count"></span></h2>
+            <div class="panel-actions">
+              <select id="tool-category" aria-label="按工具来源筛选">
+                <option value="">全部工具</option><option value="internal">内部工具</option><option value="external">外部工具</option>
+              </select>
+              <button class="admin" id="sync" hidden>同步仓库版本</button>
+            </div>
           </div>
-          <p class="empty" id="publisher-empty">尚未登记工具公钥。接入工具后，可在这里验证仓库发布的签名包。</p>
-          <div class="scroll"><table id="publisher-list" aria-label="工具的发布身份与验签结果" hidden></table></div>
-        </div>
-        <div class="panel picker">
-          <label for="tool">工具及发布版本</label>
-          <select id="tool-category" class="category-select" aria-label="按工具来源筛选">
-            <option value="">全部工具</option><option value="internal">内部工具</option><option value="external">外部工具</option>
-          </select>
-          <select id="tool"></select>
-          <button class="admin" id="sync" hidden>同步仓库版本</button>
+          <div id="tool-list" role="group" aria-labelledby="tool-list-title"></div>
           <p class="empty" id="tool-empty" hidden>尚无已注册的工具发布包</p>
         </div>
         <div id="operations" class="workbench" hidden>
@@ -182,7 +179,7 @@
             <div id="targets" class="targets"></div>
           </div>
           <div class="panel action-panel">
-            <div class="panel-head"><h2>可用操作</h2>
+            <div class="panel-head"><div class="stack"><h2>可用操作</h2><small id="tool-current" role="status"></small></div>
               <div class="panel-actions"><button id="maintenance-grants" type="button" hidden>审核维护程序</button>
                 <button id="executor-grants" type="button" hidden>设置 root 动作授权</button></div></div>
             <div id="actions" class="action-list" role="group" aria-label="选择操作"></div>
@@ -192,6 +189,14 @@
               <button id="preview" class="primary" disabled>预览逐机任务</button>
             </div>
           </div>
+        </div>
+        <div class="panel" id="tool-publishers">
+          <div class="panel-head"><h2>工具发布密钥</h2>
+            <div class="panel-actions"><button type="button" id="download-workflow">下载发布工作流</button>
+              <button type="button" id="new-publisher" class="admin" hidden>接入工具</button></div>
+          </div>
+          <p class="empty" id="publisher-empty">尚未登记工具公钥。接入工具后，可在这里验证仓库发布的签名包。</p>
+          <div class="scroll"><table id="publisher-list" aria-label="工具的发布身份与验签结果" hidden></table></div>
         </div>
       </section>
       <section id="workflows" aria-labelledby="workflows-title" hidden>
